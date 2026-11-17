@@ -330,7 +330,7 @@ fn unsupported_durable_versions_have_exact_errors() {
             "dugix.db was written by a newer dugix (schema 99, this build knows up to 7); update dugix".into()
         } else {
             format!(
-                "dugix.db is from a version older than 0.1.42 (schema {v}); install nexus-chat 0.1.42 once to upgrade it, then this version"
+                "dugix.db is from a version older than 0.1.42 (schema {v}); open it once with 0.1.42 to upgrade it, then this version"
             )
         };
         assert_eq!(error, expected);

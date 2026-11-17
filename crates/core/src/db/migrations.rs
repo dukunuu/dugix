@@ -113,7 +113,7 @@ fn validate_version(conn: &Connection, ctx: &Ctx<'_>, v: i64, latest: i64) -> Re
                 )?))
     {
         bail!(
-            "dugix.db is from a version older than 0.1.42 (schema {v}); install nexus-chat 0.1.42 once to upgrade it, then this version"
+            "dugix.db is from a version older than 0.1.42 (schema {v}); open it once with 0.1.42 to upgrade it, then this version"
         );
     }
     Ok(())
