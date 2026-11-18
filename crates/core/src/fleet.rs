@@ -22,7 +22,7 @@ mod tests;
 mod worktree;
 
 pub use check::Check;
-pub use vt100::{Cell, Color, Screen};
+pub use vt100::{Cell, Color, MouseProtocolEncoding, MouseProtocolMode, Screen};
 pub use worktree::Changes;
 use worktree::Worktree;
 
@@ -120,6 +120,8 @@ pub struct Launch {
     pub label: String,
     /// What the agent was asked; its first line titles it.
     pub title: String,
+    /// Its part in the team (reviewer, tests, frontend…), when it has one.
+    pub role: Option<String>,
     pub argv: Vec<String>,
     pub cwd: PathBuf,
     /// Give it its own git worktree and branch when `cwd` is in a repository.
@@ -127,6 +129,10 @@ pub struct Launch {
     /// Flags that let it work without asking, added after the program only
     /// when it gets its own worktree; in the user's tree it keeps asking.
     pub auto: Vec<String>,
+    /// A terminal the user opened by hand (a shell, any command): the model
+    /// may read it but never type into it, since that would run commands
+    /// without the user approving them.
+    pub manual: bool,
 }
 
 impl Launch {
@@ -138,6 +144,7 @@ impl Launch {
                 "" => "interactive session".into(),
                 title => title.to_string(),
             },
+            role: None,
             argv: kind.argv(prompt, model),
             cwd,
             isolate: true,
@@ -146,7 +153,61 @@ impl Launch {
                 .iter()
                 .map(|flag| (*flag).to_string())
                 .collect(),
+            manual: false,
         }
+    }
+
+    /// The user's login shell, running `command` first when there is one and
+    /// staying a shell after it ends — any CLI or dev server, not just the
+    /// agents the fleet knows.
+    #[must_use]
+    pub fn shell(command: &str, cwd: PathBuf) -> Self {
+        let shell = std::env::var("SHELL")
+            .ok()
+            .filter(|shell| !shell.trim().is_empty())
+            .unwrap_or_else(|| "/bin/sh".into());
+        let command = command.trim();
+        let argv = if command.is_empty() {
+            vec![shell, "-l".into()]
+        } else {
+            let again = format!("exec '{}' -l", shell.replace('\'', r"'\''"));
+            vec![shell, "-lc".into(), format!("{command}\n{again}")]
+        };
+        Self {
+            label: shell_label(command),
+            title: if command.is_empty() {
+                "shell".into()
+            } else {
+                command.to_string()
+            },
+            role: None,
+            argv,
+            cwd,
+            isolate: true,
+            auto: Vec::new(),
+            manual: true,
+        }
+    }
+}
+
+/// A shell's short name: the program its command runs, safe in a branch name.
+fn shell_label(command: &str) -> String {
+    let program = command
+        .split_whitespace()
+        .find(|word| !word.contains('='))
+        .unwrap_or_default();
+    let name: String = program
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(16)
+        .collect();
+    if name.is_empty() {
+        "shell".into()
+    } else {
+        name
     }
 }
 
@@ -186,6 +247,13 @@ pub struct AgentInfo {
     pub session_id: String,
     pub label: String,
     pub title: String,
+    /// Its part in the team, when it was given one.
+    pub role: Option<String>,
+    /// The directory it was started for — its project, even when it works in
+    /// a worktree of it.
+    pub home: PathBuf,
+    /// Opened by the user by hand; the model does not type into it.
+    pub manual: bool,
     pub state: State,
     pub uptime: Duration,
     /// The last line on its screen.
@@ -257,6 +325,9 @@ struct Agent {
     session_id: String,
     label: String,
     title: String,
+    role: Option<String>,
+    home: PathBuf,
+    manual: bool,
     started: Instant,
     term: Mutex<Term>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
@@ -296,6 +367,9 @@ impl Agent {
             session_id: self.session_id.clone(),
             label: self.label.clone(),
             title: self.title.clone(),
+            role: self.role.clone(),
+            home: self.home.clone(),
+            manual: self.manual,
             state: self.state.lock().expect("agent state").0,
             uptime: self.started.elapsed(),
             last_line: self
@@ -453,6 +527,12 @@ impl Fleet {
             session_id: session_id.to_string(),
             label: launch.label,
             title: launch.title,
+            role: launch
+                .role
+                .map(|role| role.trim().to_string())
+                .filter(|role| !role.is_empty()),
+            home: launch.cwd,
+            manual: launch.manual,
             started: now,
             term: Mutex::new(Term {
                 parser: vt100::Parser::new_with_callbacks(
@@ -710,6 +790,12 @@ impl Fleet {
     /// answer to a permission prompt — that decision is the user's.
     pub fn send_from_model(&self, session_id: &str, id: u64, text: &str) -> Result<String> {
         let agent = self.owned(session_id, id)?;
+        if agent.manual {
+            bail!(
+                "{} {id} is a terminal the user opened · only they type into it",
+                agent.label
+            );
+        }
         if agent.current() == State::Blocked {
             bail!(
                 "fleet agent {id} is blocked on a permission only the user can give · they answer it in /fleet"
@@ -739,8 +825,9 @@ impl Fleet {
                     agent.id.to_string(),
                     agent.label.clone(),
                     agent.state.label(),
-                    agent.title.clone(),
                 ];
+                line.extend(agent.role.iter().map(|role| format!("role {role}")));
+                line.push(agent.title.clone());
                 if let (Some(branch), Some(changes)) = (&agent.branch, agent.changes) {
                     line.extend([branch.clone(), changes.label()]);
                 }
@@ -1038,8 +1125,13 @@ fn describe(agent: &AgentInfo, screen: &str) -> String {
         Some(check) => format!("{work} · {}", check.label()),
         None => work,
     };
+    let role = agent
+        .role
+        .as_ref()
+        .map(|role| format!(" · role {role}"))
+        .unwrap_or_default();
     format!(
-        "{} ({}) · {}{note}{work}\n{}",
+        "{} ({}){role} · {}{note}{work}\n{}",
         agent.name(),
         agent.title,
         agent.state.label(),

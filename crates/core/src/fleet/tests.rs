@@ -7,10 +7,12 @@ fn script(body: &str) -> Launch {
     Launch {
         label: "sh".into(),
         title: "scripted agent".into(),
+        role: None,
         argv: vec!["/bin/sh".into(), "-c".into(), body.into()],
         cwd: std::env::temp_dir(),
         isolate: false,
         auto: Vec::new(),
+        manual: false,
     }
 }
 
@@ -526,5 +528,67 @@ async fn a_merge_reports_conflicts_and_refuses_over_uncommitted_edits() {
         "the clean file landed too"
     );
     assert_eq!(fleet.merge(id).unwrap(), "sh 1 has nothing new to merge");
+    fleet.shutdown();
+}
+
+#[test]
+fn a_shell_runs_its_command_then_stays_a_shell_named_after_it() {
+    let launch = Launch::shell(
+        "RUST_LOG=debug /usr/local/bin/amp --fast",
+        std::env::temp_dir(),
+    );
+    assert_eq!(launch.label, "amp");
+    assert_eq!(launch.title, "RUST_LOG=debug /usr/local/bin/amp --fast");
+    assert!(launch.manual && launch.isolate && launch.auto.is_empty());
+    assert_eq!(launch.argv[1], "-lc");
+    assert!(
+        launch.argv[2].starts_with("RUST_LOG=debug /usr/local/bin/amp --fast\nexec '"),
+        "{:?}",
+        launch.argv
+    );
+    let bare = Launch::shell("  ", std::env::temp_dir());
+    assert_eq!(
+        (bare.label.as_str(), bare.title.as_str()),
+        ("shell", "shell")
+    );
+    assert_eq!(bare.argv[1], "-l");
+    assert_eq!(shell_label("../x$(y)"), "xy");
+}
+
+#[tokio::test]
+async fn the_model_reads_a_users_shell_but_never_types_into_it() {
+    let (fleet, _events) = Fleet::new();
+    let mut launch = Launch::shell("echo hello-shell", std::env::temp_dir());
+    // A known shell, whatever the machine's login shell loads.
+    launch.argv = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "echo hello-shell\nexec /bin/sh".into(),
+    ];
+    launch.isolate = false;
+    let id = fleet.spawn("s1", launch).unwrap();
+    until("the command's output", || {
+        fleet
+            .read("s1", id)
+            .is_ok_and(|text| text.contains("hello-shell"))
+    })
+    .await;
+    let refused = fleet.send_from_model("s1", id, "rm -rf /").unwrap_err();
+    assert!(
+        refused.to_string().contains("only they type into it"),
+        "{refused}"
+    );
+    let info = fleet.info(id).unwrap();
+    assert!(info.manual && info.state.live(), "still a shell");
+    assert_eq!(info.home, std::env::temp_dir());
+    // The user still can.
+    fleet.send(id, "echo typed-by-user").unwrap();
+    // Once as typed, once as printed.
+    until("the user's command", || {
+        fleet
+            .read("s1", id)
+            .is_ok_and(|text| text.matches("typed-by-user").count() >= 2)
+    })
+    .await;
     fleet.shutdown();
 }

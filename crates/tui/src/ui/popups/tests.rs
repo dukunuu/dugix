@@ -76,6 +76,8 @@ async fn blocked_merge_shows_actionable_error_until_dismissed() {
             Launch {
                 label: "sh".into(),
                 title: "change calc".into(),
+                role: None,
+                manual: false,
                 argv: vec![
                     "/bin/sh".into(),
                     "-c".into(),

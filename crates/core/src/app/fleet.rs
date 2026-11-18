@@ -25,6 +25,17 @@ pub enum FleetAction {
         model: Option<String>,
         /// Its own git worktree and branch, where there is a repository.
         isolate: bool,
+        /// Its part in the team, shown beside it.
+        role: Option<String>,
+        /// The project to start it in; `None` is the current one.
+        cwd: Option<std::path::PathBuf>,
+    },
+    /// Open the user's shell, running `command` first when there is one.
+    Shell {
+        command: String,
+        isolate: bool,
+        role: Option<String>,
+        cwd: Option<std::path::PathBuf>,
     },
     /// Type a follow-up into an agent and submit it.
     Send {
@@ -64,8 +75,10 @@ impl App {
                 prompt,
                 model,
                 isolate,
+                role,
+                cwd,
             } => {
-                let cwd = self.fleet_cwd();
+                let cwd = cwd.unwrap_or_else(|| self.fleet_cwd());
                 let session = self
                     .session
                     .as_ref()
@@ -74,6 +87,7 @@ impl App {
                 let place = crate::usershell::display_dir(&cwd);
                 let mut launch = Launch::agent(kind, &prompt, model.as_deref(), cwd);
                 launch.isolate = isolate;
+                launch.role = role;
                 let id = self.fleet.spawn(&session, launch)?;
                 let home = match self.fleet.info(id).and_then(|agent| agent.branch) {
                     Some(branch) => format!("on branch {branch}"),
@@ -82,6 +96,32 @@ impl App {
                 self.push_status(format!(
                     "{} {id} started {home} — Ctrl+] returns to the board",
                     kind.name()
+                ));
+            }
+            FleetAction::Shell {
+                command,
+                isolate,
+                role,
+                cwd,
+            } => {
+                let cwd = cwd.unwrap_or_else(|| self.fleet_cwd());
+                let session = self
+                    .session
+                    .as_ref()
+                    .map(|session| session.id.clone())
+                    .unwrap_or_default();
+                let place = crate::usershell::display_dir(&cwd);
+                let mut launch = Launch::shell(&command, cwd);
+                launch.isolate = isolate;
+                launch.role = role;
+                let label = launch.label.clone();
+                let id = self.fleet.spawn(&session, launch)?;
+                let home = match self.fleet.info(id).and_then(|agent| agent.branch) {
+                    Some(branch) => format!("on branch {branch}"),
+                    None => format!("in {place}"),
+                };
+                self.push_status(format!(
+                    "{label} {id} opened {home} — Ctrl+] returns to the board"
                 ));
             }
             FleetAction::Send { id, text } => {
@@ -125,11 +165,11 @@ impl App {
     }
 }
 
-/// `/fleet [<agent> [job] | send <n> <text> | check <n> | merge <n> | stop <n>]`.
+/// `/fleet [<agent> [job] | shell [command] | send <n> <text> | check <n> | merge <n> | stop <n>]`.
 pub(super) fn parse(arg: &str) -> Result<FleetAction, String> {
     let usage = || {
         format!(
-            "usage: /fleet [{} [job] | send <n> <text> | check <n> | merge <n> | stop <n>]",
+            "usage: /fleet [{} [job] | shell [command] | send <n> <text> | check <n> | merge <n> | stop <n>]",
             Kind::NAMES.join("|")
         )
     };
@@ -138,6 +178,12 @@ pub(super) fn parse(arg: &str) -> Result<FleetAction, String> {
     let rest = rest.trim();
     match verb {
         "" | "list" if rest.is_empty() => Ok(FleetAction::Open),
+        "shell" | "sh" | "run" => Ok(FleetAction::Shell {
+            command: rest.to_string(),
+            isolate: true,
+            role: None,
+            cwd: None,
+        }),
         "send" | "tell" => {
             let (id, text) = rest.split_once(char::is_whitespace).ok_or_else(usage)?;
             let id = id.parse().map_err(|_| usage())?;
@@ -168,6 +214,8 @@ pub(super) fn parse(arg: &str) -> Result<FleetAction, String> {
                 prompt: rest.to_string(),
                 model: None,
                 isolate: true,
+                role: None,
+                cwd: None,
             })
             .ok_or_else(usage),
     }
@@ -187,6 +235,8 @@ mod tests {
                 prompt: "fix the  flaky test".into(),
                 model: None,
                 isolate: true,
+                role: None,
+                cwd: None,
             })
         );
         assert_eq!(
@@ -196,6 +246,8 @@ mod tests {
                 prompt: String::new(),
                 model: None,
                 isolate: true,
+                role: None,
+                cwd: None,
             })
         );
         assert_eq!(
@@ -203,6 +255,24 @@ mod tests {
             Ok(FleetAction::Send {
                 id: 2,
                 text: "also run the tests".into()
+            })
+        );
+        assert_eq!(
+            parse("shell npm run dev"),
+            Ok(FleetAction::Shell {
+                command: "npm run dev".into(),
+                isolate: true,
+                role: None,
+                cwd: None,
+            })
+        );
+        assert_eq!(
+            parse("shell"),
+            Ok(FleetAction::Shell {
+                command: String::new(),
+                isolate: true,
+                role: None,
+                cwd: None,
             })
         );
         assert_eq!(parse("stop 3"), Ok(FleetAction::Stop { id: 3 }));
@@ -227,6 +297,7 @@ mod tests {
                 Launch {
                     label: "sh".into(),
                     title: "scripted".into(),
+                    role: None,
                     argv: vec![
                         "/bin/sh".into(),
                         "-c".into(),
@@ -236,6 +307,7 @@ mod tests {
                     cwd: std::env::temp_dir(),
                     isolate: false,
                     auto: Vec::new(),
+                    manual: false,
                 },
             )
             .unwrap();

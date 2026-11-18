@@ -1047,6 +1047,9 @@ fn handle_mouse(app: &mut AppView, m: MouseEvent, screen: Rect) -> Result<()> {
         crate::interactive::mouse(app, m, screen);
         return Ok(());
     }
+    if app.popup == Popup::Fleet && ui::popups::fleet::mouse(app, m) {
+        return Ok(());
+    }
     if app.popup != Popup::Model {
         return handle_popup_mouse(app, m);
     }

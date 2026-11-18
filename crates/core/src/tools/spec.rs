@@ -1513,9 +1513,14 @@ pub(super) static FLEET: ToolSpec = ToolSpec {
             doc: "model for the agent, in that CLI's own naming (default: its default)",
         },
         Param {
+            name: "role",
+            kind: Kind::Str,
+            doc: "the agent's part in the team in a word or two (implementer, reviewer, tests, docs…), shown to the user beside it",
+        },
+        Param {
             name: "jobs",
             kind: Kind::Objects,
-            doc: "several agents to start under one approval, each {agent, prompt, model?}",
+            doc: "several agents to start under one approval, each {agent, prompt, model?, role?}",
         },
         Param {
             name: "id",
@@ -1536,9 +1541,9 @@ pub(super) static FLEET: ToolSpec = ToolSpec {
     actions: &[
         ActionSpec {
             name: "start",
-            summary: "Start an agent on a job (agent, prompt, model), or several at once with jobs, under one approval; returns at once with their numbers",
+            summary: "Start an agent on a job (agent, prompt, model, role), or several at once with jobs, under one approval; returns at once with their numbers",
             required: &[],
-            optional: &["agent", "prompt", "model", "jobs"],
+            optional: &["agent", "prompt", "model", "role", "jobs"],
             read_only: false,
             internal: "fleet_start",
         },

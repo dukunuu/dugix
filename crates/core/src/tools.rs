@@ -1015,8 +1015,14 @@ pub(crate) async fn run_scheduled(
         .collect()
 }
 
-/// One fleet start: the CLI, its job, and its model.
-type FleetJob = (crate::fleet::Kind, String, Option<String>);
+/// One fleet start: the CLI, its job, and the agent's model and role.
+#[derive(Debug, PartialEq, Eq)]
+struct FleetJob {
+    kind: crate::fleet::Kind,
+    prompt: String,
+    model: Option<String>,
+    role: Option<String>,
+}
 
 /// The agents a fleet start asks for: `jobs`, or the call's own agent and prompt.
 fn fleet_jobs(args: &serde_json::Value) -> Result<Vec<FleetJob>, String> {
@@ -1041,11 +1047,19 @@ fn fleet_jobs(args: &serde_json::Value) -> Result<Vec<FleetJob>, String> {
             if prompt.is_empty() {
                 return Err(format!("the {agent} job needs a prompt"));
             }
-            let model = job["model"]
-                .as_str()
-                .map(str::trim)
-                .filter(|m| !m.is_empty());
-            Ok((kind, prompt.to_string(), model.map(str::to_string)))
+            let text = |key: &str| {
+                job[key]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            };
+            Ok(FleetJob {
+                kind,
+                prompt: prompt.to_string(),
+                model: text("model"),
+                role: text("role"),
+            })
         })
         .collect()
 }
@@ -1055,23 +1069,30 @@ fn fleet_jobs(args: &serde_json::Value) -> Result<Vec<FleetJob>, String> {
 fn fleet_request(starts: &[FleetJob], root: &std::path::Path, place: &str) -> ApprovalRequest {
     let jobs: Vec<String> = starts
         .iter()
-        .map(|(kind, prompt, model)| match model {
-            Some(model) => format!("{} on {model}: {prompt}", kind.name()),
-            None => format!("{}: {prompt}", kind.name()),
+        .map(|job| {
+            let role = job
+                .role
+                .as_ref()
+                .map(|role| format!(" as {role}"))
+                .unwrap_or_default();
+            match &job.model {
+                Some(model) => format!("{}{role} on {model}: {}", job.kind.name(), job.prompt),
+                None => format!("{}{role}: {}", job.kind.name(), job.prompt),
+            }
         })
         .collect();
     let summary = match starts {
-        [(kind, prompt, _)] => format!(
+        [job] => format!(
             "external agent ({}): {}",
-            kind.name(),
-            prompt.lines().next().unwrap_or_default()
+            job.kind.name(),
+            job.prompt.lines().next().unwrap_or_default()
         ),
         _ => format!(
             "{} external agents: {}",
             starts.len(),
             starts
                 .iter()
-                .map(|(kind, ..)| kind.name())
+                .map(|job| job.kind.name())
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -1363,13 +1384,15 @@ impl ToolBox {
         }
         let mut lines = Vec::new();
         let mut started = 0;
-        for (kind, prompt, model) in starts {
-            let launch = crate::fleet::Launch::agent(
+        for job in starts {
+            let kind = job.kind;
+            let mut launch = crate::fleet::Launch::agent(
                 kind,
-                &prompt,
-                model.as_deref(),
+                &job.prompt,
+                job.model.as_deref(),
                 workspace.root().to_path_buf(),
             );
+            launch.role = job.role;
             match fleet.spawn(&self.session_id, launch) {
                 Ok(id) => {
                     started += 1;
@@ -3016,22 +3039,32 @@ mod fleet_start_tests {
     #[test]
     fn a_batch_start_is_one_approval_naming_every_job() {
         let starts = fleet_jobs(&serde_json::json!({"jobs": [
-            {"agent": "claude", "prompt": "fix the parser", "model": "haiku"},
+            {"agent": "claude", "prompt": "fix the parser", "model": "haiku", "role": " implementer "},
             {"agent": "codex", "prompt": "write the docs\nwith examples"},
         ]}))
         .unwrap();
         assert_eq!(
             starts,
             [
-                (Kind::Claude, "fix the parser".into(), Some("haiku".into())),
-                (Kind::Codex, "write the docs\nwith examples".into(), None),
+                FleetJob {
+                    kind: Kind::Claude,
+                    prompt: "fix the parser".into(),
+                    model: Some("haiku".into()),
+                    role: Some("implementer".into()),
+                },
+                FleetJob {
+                    kind: Kind::Codex,
+                    prompt: "write the docs\nwith examples".into(),
+                    model: None,
+                    role: None,
+                },
             ]
         );
         let request = fleet_request(&starts, Path::new("/repo"), "each on its own branch");
         assert_eq!(request.summary, "2 external agents: claude, codex");
         assert_eq!(
             request.detail.unwrap(),
-            "in /repo, each on its own branch\n\nclaude on haiku: fix the parser\n\ncodex: write the docs\nwith examples"
+            "in /repo, each on its own branch\n\nclaude as implementer on haiku: fix the parser\n\ncodex: write the docs\nwith examples"
         );
         assert!(!request.allow_session, "every start is asked");
 

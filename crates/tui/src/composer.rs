@@ -1006,7 +1006,7 @@ impl AppView {
                 self.procs_scroll = 0;
                 self.popup = Popup::Procs;
             }
-            AppCommand::Fleet { action } => crate::ui::popups::fleet::execute(self, action)?,
+            AppCommand::Fleet { action } => crate::ui::popups::fleet::run(self, action)?,
             AppCommand::Harness => {
                 self.core.execute(AppCommand::Harness)?;
                 self.popup = Popup::Harness;
