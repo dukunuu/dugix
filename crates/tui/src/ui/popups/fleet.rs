@@ -17,6 +17,7 @@ use crate::ui::style::{SEP, glyph};
 
 use super::chrome::{self, PopupFrame, ctrl, hint, keys};
 
+mod merge_error;
 mod review;
 
 /// The board is a list; an attached agent is its own app and gets the window.
@@ -38,6 +39,7 @@ pub struct FleetPopup {
     pub launcher: Option<Launcher>,
     /// An agent's diff and check, when one is being reviewed.
     pub review: Option<review::Review>,
+    merge_error: Option<merge_error::MergeError>,
 }
 
 /// The new-agent form: which CLI, and optionally what to start it on, on
@@ -168,6 +170,42 @@ pub fn render(f: &mut Frame, app: &AppView) {
         render_launcher(f, app, launcher);
     } else {
         render_board(f, app);
+    }
+    if let Some(error) = &app.fleet_view.merge_error {
+        error.render(f, app);
+    }
+}
+
+/// Execute a composer command, opening the board or the new agent as needed.
+pub(crate) fn execute(app: &mut AppView, action: FleetAction) -> Result<()> {
+    if let FleetAction::Merge { id } = action {
+        open(app);
+        merge(app, id);
+        return Ok(());
+    }
+    let (started, stopped) = (
+        matches!(action, FleetAction::Start { .. }),
+        matches!(action, FleetAction::Stop { .. }),
+    );
+    app.core.execute(AppCommand::Fleet { action })?;
+    if started {
+        attach_newest(app);
+    } else if !stopped {
+        open(app);
+    }
+    Ok(())
+}
+
+/// Apply the agent's patch without leaving the current Fleet view on failure.
+fn merge(app: &mut AppView, id: u64) -> bool {
+    match app.core.execute(AppCommand::Fleet {
+        action: FleetAction::Merge { id },
+    }) {
+        Ok(()) => true,
+        Err(error) => {
+            app.fleet_view.merge_error = Some(merge_error::MergeError::new(format!("{error:#}")));
+            false
+        }
     }
 }
 
@@ -477,6 +515,12 @@ pub fn encode_key(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
 }
 
 pub fn handle_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
+    if let Some(error) = &mut app.fleet_view.merge_error {
+        if error.key(key) {
+            app.fleet_view.merge_error = None;
+        }
+        return Ok(());
+    }
     if let Some(id) = app.fleet_view.attached {
         terminal_key(app, id, key);
         return Ok(());
@@ -561,9 +605,7 @@ pub fn handle_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
         }
         KeyCode::Char('m') => {
             if let Some(agent) = chosen {
-                app.execute(AppCommand::Fleet {
-                    action: FleetAction::Merge { id: agent.id },
-                })?;
+                merge(app, agent.id);
             }
         }
         _ => {}

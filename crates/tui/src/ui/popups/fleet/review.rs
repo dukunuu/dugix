@@ -220,12 +220,7 @@ pub fn handle_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
                 action: FleetAction::Check { id },
             })?;
         }
-        KeyCode::Char('m') => {
-            app.core.execute(AppCommand::Fleet {
-                action: FleetAction::Merge { id },
-            })?;
-            reload(app);
-        }
+        KeyCode::Char('m') if super::merge(app, id) => reload(app),
         _ => {}
     }
     Ok(())

@@ -33,6 +33,108 @@ pub(super) fn render_to_string(
     out
 }
 
+#[tokio::test]
+async fn blocked_merge_shows_actionable_error_until_dismissed() {
+    use super::fleet;
+    use crossterm::event::KeyCode;
+    use dugix_core::{
+        app::Popup,
+        fleet::{Launch, State},
+    };
+    use std::time::Duration;
+
+    let mut app = test_app();
+    let repo = app.space.root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    };
+    let path = repo.join("calc.py");
+    std::fs::write(&path, "original\n").unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "calc.py"]);
+    git(&["commit", "-q", "-m", "init"]);
+    let id = app
+        .fleet
+        .spawn(
+            "",
+            Launch {
+                label: "sh".into(),
+                title: "change calc".into(),
+                argv: vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "echo agent > calc.py; echo done; read gone".into(),
+                ],
+                cwd: repo.clone(),
+                isolate: true,
+                auto: Vec::new(),
+            },
+        )
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !app.fleet.info(id).is_some_and(|agent| {
+            agent.state == State::Idle && agent.changes.is_some_and(|c| c.files == 1)
+        }) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    std::fs::write(&path, "my local edits\n").unwrap();
+
+    let draw = |app: &AppView| render_to_string(110, 30, |f| fleet::render(f, app));
+    let press = |app: &mut AppView, code: KeyCode| fleet::handle_key(app, code.into()).unwrap();
+    fleet::open(&mut app);
+    press(&mut app, KeyCode::Char('m'));
+    app.push_status("unrelated status");
+    let board = draw(&app);
+    assert!(
+        board.contains("Merge failed") && board.contains("calc.py"),
+        "{board}"
+    );
+    assert!(board.contains("commit or stash them"), "{board}");
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.popup, Popup::Fleet);
+    assert!(!draw(&app).contains("Merge failed"));
+
+    press(&mut app, KeyCode::Char('d'));
+    press(&mut app, KeyCode::Char('m'));
+    assert!(draw(&app).contains("Merge failed"));
+    press(&mut app, KeyCode::Enter);
+    assert!(draw(&app).contains("Review sh 1"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "my local edits\n");
+
+    app.popup = Popup::None;
+    app.run_command(&format!("fleet merge {id}")).unwrap();
+    assert_eq!(app.popup, Popup::Fleet);
+    assert!(draw(&app).contains("Merge failed"));
+    press(&mut app, KeyCode::Esc);
+    git(&["stash", "push", "--", "calc.py"]);
+    press(&mut app, KeyCode::Char('m'));
+    assert!(!draw(&app).contains("Merge failed"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "agent\n");
+    app.fleet.shutdown();
+    let root = app.space.root.clone();
+    drop(app);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn typed_import_path_suggests_files_and_tab_inserts_before_import() {
     use crossterm::event::KeyCode;

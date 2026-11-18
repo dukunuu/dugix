@@ -1006,20 +1006,7 @@ impl AppView {
                 self.procs_scroll = 0;
                 self.popup = Popup::Procs;
             }
-            AppCommand::Fleet { action } => {
-                use dugix_core::app::FleetAction;
-                let (started, stopped) = (
-                    matches!(action, FleetAction::Start { .. }),
-                    matches!(action, FleetAction::Stop { .. }),
-                );
-                self.core.execute(AppCommand::Fleet { action })?;
-                if started {
-                    // A started agent opens here, as the app it is.
-                    crate::ui::popups::fleet::attach_newest(self);
-                } else if !stopped {
-                    crate::ui::popups::fleet::open(self);
-                }
-            }
+            AppCommand::Fleet { action } => crate::ui::popups::fleet::execute(self, action)?,
             AppCommand::Harness => {
                 self.core.execute(AppCommand::Harness)?;
                 self.popup = Popup::Harness;
