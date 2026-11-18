@@ -151,7 +151,7 @@ async fn run_loop(
         let studio_wake = app.studio_wake();
         let studio_retry = app.studio.has_queued();
         // Agents draw on their own clock; the board and an open terminal follow.
-        let fleet_live = app.popup == Popup::Fleet && app.fleet.live() > 0;
+        let fleet_live = app.popup == Popup::Agents && app.fleet.live() > 0;
         tokio::select! {
             () = images.changed() => {}
             () = studio_wake.notified() => app.poll_studio(),
@@ -437,7 +437,7 @@ fn handle_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
         Popup::Files => ui::popups::files::handle_key(app, key)?,
         Popup::Apps => ui::popups::apps::handle_key(app, key)?,
         Popup::Library => ui::popups::library::handle_key(app, key),
-        Popup::Subagents => ui::popups::subagents::handle_key(app, key),
+        Popup::Agents => ui::popups::fleet::handle_key(app, key)?,
         Popup::InteractiveUi => crate::interactive::key(app, key),
         Popup::ResearchLive => {
             ui::popups::research_live::handle_key(app, key);
@@ -455,7 +455,6 @@ fn handle_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
         Popup::Jobs => ui::popups::jobs::handle_key(app, key)?,
         Popup::Harness => ui::popups::harness::handle_key(app, key)?,
         Popup::Procs => ui::popups::procs::handle_key(app, key)?,
-        Popup::Fleet => ui::popups::fleet::handle_key(app, key)?,
         Popup::Help => ui::popups::help::handle_key(app, key),
         Popup::ImageViewer => ui::popups::image_viewer::handle_key(app, key),
         Popup::Connectors => ui::popups::connectors::handle_key(app, key),
@@ -770,7 +769,7 @@ fn handle_normal(app: &mut AppView, key: KeyEvent) -> Result<()> {
         }
         KeyCode::Up if ctrl && app.research.rx.is_some() => app.open_research_live(),
         KeyCode::Up if ctrl && ui::popups::subagents::has_live(app) => {
-            ui::popups::subagents::open(app);
+            ui::popups::fleet::open(app);
         }
         KeyCode::Up if key.modifiers.contains(KeyModifiers::ALT) => app.recall_prev(),
         KeyCode::Down if key.modifiers.contains(KeyModifiers::ALT) => app.recall_next(),
@@ -778,10 +777,24 @@ fn handle_normal(app: &mut AppView, key: KeyEvent) -> Result<()> {
         KeyCode::Char('g') if ctrl => app.popup = Popup::Context,
         KeyCode::F(1) => app.open_help(),
         KeyCode::F(2) => crate::interactive::focus(app),
-        KeyCode::Char(c @ '1'..='4')
+        KeyCode::Char(c @ '1'..='9')
+            if key.modifiers.contains(KeyModifiers::ALT)
+                && key.modifiers.contains(KeyModifiers::SHIFT) =>
+        {
+            app.pin_session(c as usize - '1' as usize);
+        }
+        KeyCode::Char(c @ '1'..='9')
             if key.modifiers.contains(KeyModifiers::ALT) && !app.welcome_targets.is_empty() =>
         {
-            app.open_welcome_session(c as usize - '1' as usize)?;
+            let slot = c as usize - '1' as usize;
+            if slot < app.welcome_targets.len() {
+                app.open_welcome_session(slot)?;
+            } else {
+                app.open_pin(slot)?;
+            }
+        }
+        KeyCode::Char(c @ '1'..='9') if key.modifiers.contains(KeyModifiers::ALT) => {
+            app.open_pin(c as usize - '1' as usize)?;
         }
         KeyCode::Backspace if ctrl => {
             app.input.delete_word();
@@ -1047,7 +1060,7 @@ fn handle_mouse(app: &mut AppView, m: MouseEvent, screen: Rect) -> Result<()> {
         crate::interactive::mouse(app, m, screen);
         return Ok(());
     }
-    if app.popup == Popup::Fleet && ui::popups::fleet::mouse(app, m) {
+    if app.popup == Popup::Agents && ui::popups::fleet::mouse(app, m) {
         return Ok(());
     }
     if app.popup != Popup::Model {
@@ -1137,6 +1150,35 @@ mod tests {
             repo.canonicalize().unwrap()
         );
         assert!(app.input_text().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+        let data = app.space.root.clone();
+        drop(app);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn mode_agent_path_autocomplete_and_submit() {
+        let mut app = test_app();
+        let root = app.space.root.with_extension("mode-workspaces");
+        let repo = root.join("Mode Repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let prefix = format!("/mode agent  {}/Mod", root.display());
+        app.set_input(&prefix);
+        assert_eq!(
+            app.command_paths.items,
+            [format!("{}/Mode Repo/", root.display())]
+        );
+        handle_normal(&mut app, KeyCode::Tab.into()).unwrap();
+        assert_eq!(
+            app.input_text(),
+            format!("/mode agent  {}/", repo.display())
+        );
+        handle_normal(&mut app, KeyCode::Enter.into()).unwrap();
+        assert_eq!(app.work_mode, WorkMode::Agent);
+        assert_eq!(
+            app.workspace.as_ref().unwrap().root(),
+            repo.canonicalize().unwrap()
+        );
         std::fs::remove_dir_all(root).unwrap();
         let data = app.space.root.clone();
         drop(app);
@@ -2094,7 +2136,25 @@ mod tests {
 
         let alt2 = KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT);
         handle_key(&mut app, alt2).unwrap();
-        assert_eq!(app.session.as_ref().map(|s| s.id.clone()), Some(second));
+        assert_eq!(
+            app.session.as_ref().map(|s| s.id.as_str()),
+            Some(second.as_str())
+        );
+
+        app.welcome_targets.clear();
+        let alt_shift_1 =
+            KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT | KeyModifiers::SHIFT);
+        handle_key(&mut app, alt_shift_1).unwrap();
+        assert_eq!(app.session_pins[0].as_deref(), Some(second.as_str()));
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT),
+        )
+        .unwrap();
+        assert_eq!(
+            app.session.as_ref().map(|s| s.id.as_str()),
+            Some(second.as_str())
+        );
 
         // A conversation is showing now: the stale welcome targets are gone.
         draw(&mut app, 100, 40);
@@ -2512,6 +2572,6 @@ mod tests {
             live_content: String::new(),
         });
         handle_key(&mut app, ctrl_up).unwrap();
-        assert_eq!(app.popup, Popup::Subagents);
+        assert_eq!(app.popup, Popup::Agents);
     }
 }

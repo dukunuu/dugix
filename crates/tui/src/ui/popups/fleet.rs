@@ -11,7 +11,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{ListItem, ListState};
+use ratatui::widgets::{ListItem, ListState, Paragraph};
 
 use crate::app_view::AppView;
 use crate::theme::Theme;
@@ -34,7 +34,19 @@ const SCROLL_STEP: usize = 10;
 
 #[derive(Default)]
 pub struct FleetPopup {
+    /// Which top-level view is open: built-in sub-agent runs or fleet sessions.
+    pub section: Section,
+    /// The fleet list's selection; the runs section has its own below.
     pub selected: usize,
+    /// Runs-section state: selection, open transcript, scroll, toggles.
+    pub run_selected: usize,
+    pub run_open: Option<String>,
+    pub run_scroll: usize,
+    pub tools_open: bool,
+    pub hide_reasoning: bool,
+    /// Runs read from the cache when the board opened.
+    pub saved_runs: Vec<dugix_core::app::SubagentRun>,
+    pub run_session: String,
     /// The agent whose terminal is open; keys go to it.
     pub attached: Option<u64>,
     /// A follow-up being typed for the selected agent.
@@ -56,6 +68,21 @@ pub struct FleetPopup {
     pub grid_cols: std::cell::Cell<usize>,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    #[default]
+    Runs,
+    Fleet,
+}
+
+impl Section {
+    fn next(self) -> Self {
+        match self {
+            Self::Runs => Self::Fleet,
+            Self::Fleet => Self::Runs,
+        }
+    }
+}
 /// The new-agent form field that typing goes to.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Field {
@@ -143,24 +170,49 @@ impl Launcher {
     }
 }
 
-/// Open the board; with no agents yet, straight on the new-agent form.
+/// Open the agents board: runs by default, the fleet when it has sessions,
+/// and with neither, straight on the new-agent form.
 pub fn open(app: &mut AppView) {
-    app.fleet_view = FleetPopup {
+    let section = if app.fleet.list(None).is_empty() {
+        app.fleet_view.section
+    } else {
+        Section::Fleet
+    };
+    let mut view = FleetPopup {
+        section,
         selected: app.fleet_view.selected,
+        run_selected: app.fleet_view.run_selected,
+        run_open: app.fleet_view.run_open.clone(),
+        run_scroll: app.fleet_view.run_scroll,
+        tools_open: app.fleet_view.tools_open,
+        hide_reasoning: app.fleet_view.hide_reasoning,
+        saved_runs: app.fleet_view.saved_runs.clone(),
+        run_session: app.fleet_view.run_session.clone(),
         grid: app.fleet_view.grid,
         tab: app.fleet_view.tab.clone(),
-        launcher: app.fleet.list(None).is_empty().then(Launcher::default),
+        launcher: (app.fleet.list(None).is_empty() && section == Section::Fleet)
+            .then(Launcher::default),
         ..FleetPopup::default()
     };
-    app.popup = Popup::Fleet;
+    if view.saved_runs.is_empty()
+        && let Some(session) = app.session.as_ref().map(|s| s.id.clone())
+    {
+        view.run_session.clone_from(&session);
+        view.saved_runs = app.db.subagent_runs(&session).unwrap_or_default();
+    }
+    app.fleet_view = view;
+    app.popup = Popup::Agents;
 }
 
 /// A `/fleet` command: a started agent or shell opens here, as the app it
 /// is; anything but a stop shows the board.
 pub fn run(app: &mut AppView, action: FleetAction) -> Result<()> {
-    if let FleetAction::Merge { id } = action {
+    if matches!(action, FleetAction::Merge { .. } | FleetAction::Open) {
+        app.fleet_view.section = Section::Fleet;
         open(app);
-        merge(app, id);
+        if let FleetAction::Merge { id } = action {
+            merge(app, id);
+        }
         return Ok(());
     }
     let started = matches!(
@@ -172,6 +224,8 @@ pub fn run(app: &mut AppView, action: FleetAction) -> Result<()> {
     if started {
         attach_newest(app);
     } else if !stopped {
+        // The board opens on the fleet section for any fleet shortcut.
+        app.fleet_view.section = Section::Fleet;
         open(app);
     }
     Ok(())
@@ -355,6 +409,9 @@ fn list_rows(
 }
 
 pub fn render(f: &mut Frame, app: &AppView) {
+    if app.fleet_view.section == Section::Runs {
+        return render_runs(f, app);
+    }
     app.fleet_view.panes.borrow_mut().clear();
     let attached = app.fleet_view.attached.and_then(|id| app.fleet.info(id));
     if let Some(agent) = attached.filter(|_| !app.fleet_view.grid) {
@@ -578,6 +635,136 @@ fn board_chrome(app: &AppView, rows: &[AgentInfo]) -> Chrome {
     }
 }
 
+/// Merge cached runs with this process's live runs, newest first.
+fn runs_newest_first(app: &AppView) -> Vec<dugix_core::app::SubagentRun> {
+    let view = &app.fleet_view;
+    let mut runs = app
+        .core
+        .with_live_subagents(view.saved_runs.clone(), &view.run_session);
+    runs.reverse();
+    runs
+}
+/// The built-in runs section of the agents board, same chrome and keys as the
+/// old `/agents` popup.
+fn render_runs(f: &mut Frame, app: &AppView) {
+    let area = chrome::popup_area(app, f.area(), "agents", chrome::WIDE);
+    let view = &app.fleet_view;
+    let runs = runs_newest_first(app);
+    let open = view
+        .run_open
+        .as_ref()
+        .and_then(|id| runs.iter().find(|run| &run.id == id));
+    if let Some(run) = open {
+        let count = format!(
+            "{}{SEP}{}{SEP}{:.0}s",
+            if run.writable {
+                "workspace"
+            } else {
+                "read-only"
+            },
+            tokens_label(run.tokens),
+            run.secs,
+        );
+        let inner = chrome::render_popup(
+            f,
+            area,
+            &PopupFrame {
+                title: &format!("Sub-agent #{}", run.number),
+                count: &count,
+                hints: &[
+                    hint(keys::MOVE, "scroll"),
+                    hint("t", "tools"),
+                    hint("r", "reasoning"),
+                    hint(keys::SIDE, "runs"),
+                    hint(keys::ESC, "back"),
+                ],
+                tone: chrome::Tone::Normal,
+                focused: true,
+            },
+            app,
+        );
+        let lines = super::subagents::transcript(
+            run,
+            &run_view(app),
+            &app.settings,
+            &app.space.files_dir(&app.active_space.name),
+            usize::from(inner.width.max(1)),
+            &app.theme,
+        );
+        let height = usize::from(inner.height);
+        let bottom = lines.len().saturating_sub(height);
+        let top = bottom.saturating_sub(view.run_scroll);
+        f.render_widget(
+            Paragraph::new(lines).scroll((u16::try_from(top).unwrap_or(u16::MAX), 0)),
+            inner,
+        );
+        return;
+    }
+    let total = runs.len();
+    let spent: Option<f64> = runs.iter().filter_map(|run| run.cost).reduce(|a, b| a + b);
+    let count = format!(
+        "{total} run{}{}",
+        if total == 1 { "" } else { "s" },
+        spent.map_or_else(String::new, |cost| format!("{SEP}${cost:.4} total")),
+    );
+    let inner = chrome::render_popup(
+        f,
+        area,
+        &PopupFrame {
+            title: "Agents · runs",
+            count: &count,
+            hints: &[
+                hint(keys::MOVE, ""),
+                hint(keys::ENTER, "transcript"),
+                hint(keys::TAB, "fleet"),
+                hint(keys::ESC, "close"),
+            ],
+            tone: chrome::Tone::Normal,
+            focused: true,
+        },
+        app,
+    );
+    if total == 0 {
+        chrome::render_empty(
+            f,
+            inner,
+            if app.session.is_none() {
+                "No conversation open."
+            } else {
+                "No sub-agents in this conversation yet. In agent mode the model starts them with its task tool."
+            },
+            &app.theme,
+        );
+        return;
+    }
+    let width = usize::from(inner.width.saturating_sub(2));
+    let list = chrome::standard_list(
+        super::subagents::list_rows(&runs, &app.theme, width),
+        &app.theme,
+    );
+    let mut state = ListState::default();
+    state.select(Some(view.run_selected.min(total - 1)));
+    chrome::render_list(f, list, &mut state, inner, total, 2, app);
+}
+
+fn tokens_label(tokens: u64) -> String {
+    if tokens >= 1000 {
+        #[allow(clippy::cast_precision_loss)] // display only
+        let k = tokens as f64 / 1000.0;
+        format!("{k:.1}k tokens")
+    } else {
+        format!("{tokens} tokens")
+    }
+}
+
+/// A read-only view of the runs section for the shared transcript renderer.
+fn run_view(app: &AppView) -> super::subagents::TranscriptView {
+    super::subagents::TranscriptView {
+        tools_open: app.fleet_view.tools_open,
+        hide_reasoning: app.fleet_view.hide_reasoning,
+    }
+}
+
 fn render_board(f: &mut Frame, app: &AppView) {
     let area = chrome::popup_area(app, f.area(), "fleet", BOARD);
     let rows = rows(app);
@@ -796,7 +983,7 @@ pub fn mouse(app: &mut AppView, m: crossterm::event::MouseEvent) -> bool {
 /// Whether keys and pastes belong to an attached, running agent.
 #[must_use]
 pub fn captures(app: &AppView) -> bool {
-    app.popup == Popup::Fleet
+    app.popup == Popup::Agents
         && app
             .fleet_view
             .attached
@@ -873,7 +1060,16 @@ pub fn encode_key(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
     bytes
 }
 
+#[allow(clippy::too_many_lines)] // dispatch: one arm per key, same as the board always was
 pub fn handle_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
+    if app.fleet_view.run_open.is_some() {
+        runs_transcript_key(app, key);
+        return Ok(());
+    }
+    if app.fleet_view.section == Section::Runs {
+        runs_key(app, key);
+        return Ok(());
+    }
     if let Some(error) = &mut app.fleet_view.merge_error {
         if error.key(key) {
             app.fleet_view.merge_error = None;
@@ -914,9 +1110,14 @@ pub fn handle_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
         return Ok(());
     }
     match key.code {
-        KeyCode::Esc => app.popup = Popup::None,
+        KeyCode::Tab => {
+            if tabs(app).is_some() {
+                cycle_tab(app, true);
+            } else {
+                app.fleet_view.section = app.fleet_view.section.next();
+            }
+        }
         KeyCode::Char('v') => app.fleet_view.grid = !app.fleet_view.grid,
-        KeyCode::Tab => cycle_tab(app, true),
         KeyCode::BackTab => cycle_tab(app, false),
         KeyCode::PageUp | KeyCode::PageDown => {
             if let Some(agent) = &chosen {
@@ -969,6 +1170,54 @@ pub fn handle_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+/// Keys for the runs section: Tab switches to the fleet, the rest behave like
+/// the old `/agents` list.
+fn runs_key(app: &mut AppView, key: KeyEvent) {
+    let runs = runs_newest_first(app);
+    let total = runs.len();
+    let view = &mut app.fleet_view;
+    match key.code {
+        KeyCode::Esc => app.popup = Popup::None,
+        KeyCode::Tab | KeyCode::BackTab => view.section = view.section.next(),
+        KeyCode::Up | KeyCode::Char('k') => view.run_selected = view.run_selected.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') if total > 0 => {
+            view.run_selected = (view.run_selected + 1).min(total - 1);
+        }
+        KeyCode::PageUp => view.run_selected = view.run_selected.saturating_sub(10),
+        KeyCode::PageDown => {
+            view.run_selected = (view.run_selected + 10).min(total.saturating_sub(1));
+        }
+        KeyCode::Home => view.run_selected = 0,
+        KeyCode::End => view.run_selected = total.saturating_sub(1),
+        KeyCode::Enter if total > 0 => {
+            view.run_open = Some(runs[view.run_selected.min(total - 1)].id.clone());
+            view.run_scroll = 0;
+        }
+        _ => {}
+    }
+}
+
+/// Keys while one run's transcript is open.
+fn runs_transcript_key(app: &mut AppView, key: KeyEvent) {
+    let view = &mut app.fleet_view;
+    let page = 10;
+    match key.code {
+        KeyCode::Esc => view.run_open = None,
+        KeyCode::Tab | KeyCode::BackTab => view.section = view.section.next(),
+        KeyCode::Up | KeyCode::Char('k') => view.run_scroll += 1,
+        KeyCode::Down | KeyCode::Char('j') => view.run_scroll = view.run_scroll.saturating_sub(1),
+        KeyCode::PageUp => view.run_scroll += page,
+        KeyCode::PageDown => view.run_scroll = view.run_scroll.saturating_sub(page),
+        KeyCode::Home | KeyCode::Char('g') => view.run_scroll = usize::MAX / 2,
+        KeyCode::End | KeyCode::Char('G') => view.run_scroll = 0,
+        KeyCode::Char('t') => view.tools_open = !view.tools_open,
+        KeyCode::Char('r') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            view.hide_reasoning = !view.hide_reasoning;
+        }
+        _ => {}
+    }
 }
 
 /// A key while a follow-up is being typed for the picked agent.
@@ -1189,7 +1438,7 @@ mod tests {
                 action: FleetAction::Open
             }
         );
-        // With no agents the board opens on the new-agent form.
+        app.fleet_view.section = Section::Fleet;
         open(&mut app);
         let form = screen(&app, 110, 30);
         assert!(
@@ -1256,7 +1505,7 @@ mod tests {
         handle_key(&mut app, key(KeyCode::Char('n'))).unwrap();
         assert!(screen(&app, 110, 30).contains("New agent"));
         handle_key(&mut app, key(KeyCode::Esc)).unwrap();
-        assert_eq!(app.popup, Popup::Fleet, "Esc returns to the board");
+        assert_eq!(app.popup, Popup::Agents, "Esc returns to the board");
         until(&app, "both agents to settle", |app| {
             app.fleet.blocked() == 1
                 && app
@@ -1282,7 +1531,7 @@ mod tests {
         }
         assert!(screen(&app, 110, 30).contains("tell sh 2 ❯ go"));
         handle_key(&mut app, key(KeyCode::Esc)).unwrap();
-        assert_eq!(app.popup, Popup::Fleet, "Esc leaves the steer line first");
+        assert_eq!(app.popup, Popup::Agents, "Esc leaves the steer line first");
 
         // Enter attaches to the blocked agent; its terminal takes the keys.
         handle_key(&mut app, key(KeyCode::Up)).unwrap();
@@ -1615,7 +1864,7 @@ mod tests {
         assert!(screen(&app, 110, 30).contains("no changes yet"));
         handle_key(&mut app, key(KeyCode::Esc)).unwrap();
         assert!(app.fleet_view.review.is_none(), "back on the board");
-        assert_eq!(app.popup, Popup::Fleet);
+        assert_eq!(app.popup, Popup::Agents);
         app.fleet.shutdown();
         let _ = std::fs::remove_dir_all(repo);
     }

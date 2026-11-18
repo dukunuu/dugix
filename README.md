@@ -620,14 +620,16 @@ as warnings; the original masters, styles, headers and footers remain in exports
 ## Commands
 
 Type `/` in the composer for autocomplete. Aliases in parentheses.
-After `/agent `, `/view `, or `/studio `, the menu suggests paths that fit the command.
+Type `/mode ` to choose a work mode. After `/mode agent `, `/mode auto `,
+`/view `, or `/studio `, the menu suggests paths that fit the command.
 Use ↑/↓ to select, Tab to insert (and descend into directories), and Enter to run.
 Esc hides the suggestions without clearing your input. The file-import path and
 `/job new` workspace fields also suggest paths.
 
 | Command | What it does |
 |---|---|
-| `/new` (`chat`, `clear`) | start a new session |
+| `/new` (`clear`) | start a new session |
+| `/mode [chat \| agent [path] \| auto [path]]` | switch work modes: `agent` asks before changes, `auto` approves eligible actions automatically. Without a path, reuse the last workspace in this conversation or the launch directory. Shift+Tab still cycles modes; `/agent`, `/chat`, and `/auto` still work but no longer appear in autocomplete. |
 | `/session` (`history`, `resume`, `switch`) | browse/switch sessions |
 | `/space` (`project`, `workspace`) | switch spaces |
 | `/model` (`llm`) | pick a model, set reasoning effort |

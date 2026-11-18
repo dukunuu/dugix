@@ -4280,6 +4280,61 @@ fn every_catalog_command_parses() {
 }
 
 #[test]
+fn mode_command_switches_all_three_work_modes_and_keeps_compatibility_commands() {
+    let mut a = app_with_key();
+    let root = std::env::temp_dir().join(format!("dugix-mode-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+
+    assert_eq!(
+        a.parse_command(&format!("mode agent {}", root.display()))
+            .unwrap(),
+        AppCommand::SetWorkMode {
+            mode: WorkMode::Agent,
+            root: Some(root.display().to_string())
+        }
+    );
+    a.execute(AppCommand::SetWorkMode {
+        mode: WorkMode::Agent,
+        root: Some(root.display().to_string()),
+    })
+    .unwrap();
+    assert_eq!(
+        a.parse_command("mode auto").unwrap(),
+        AppCommand::SetWorkMode {
+            mode: WorkMode::AgentAuto,
+            root: Some(root.canonicalize().unwrap().display().to_string())
+        }
+    );
+    assert_eq!(
+        a.parse_command("mode chat").unwrap(),
+        AppCommand::SetWorkMode {
+            mode: WorkMode::Chat,
+            root: None
+        }
+    );
+    assert!(a.parse_command("mode bogus").is_err());
+
+    // The old spellings still parse, even though the menu no longer lists them.
+    assert!(matches!(
+        a.parse_command("agent").unwrap(),
+        AppCommand::SetWorkMode {
+            mode: WorkMode::Agent,
+            ..
+        }
+    ));
+    assert!(matches!(
+        a.parse_command("chat").unwrap(),
+        AppCommand::SetWorkMode {
+            mode: WorkMode::Chat,
+            ..
+        }
+    ));
+    assert_eq!(a.parse_command("auto").unwrap(), AppCommand::ToggleAuto);
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn interactive_ui_is_advertised_only_by_capable_clients() {
     let mut a = app_with_key();
     a.base_system_prompt = "test baseline".into();

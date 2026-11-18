@@ -31,6 +31,10 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+Shift+C · Ctrl+V", "copy selection · paste"),
             ("Ctrl+Backspace", "delete the previous word"),
             ("Alt+↑/↓", "recall messages you sent this session"),
+            (
+                "Alt+1…9 / Alt+Shift+1…9",
+                "open pinned chat / pin this chat (in memory)",
+            ),
             ("Ctrl+C", "back out one step; twice to quit"),
         ],
     ),

@@ -232,7 +232,7 @@ fn research_tab_opens_the_agent_transcripts() {
     let screen = render_to_string(110, 30, |frame| super::research_live::render(frame, &app));
     assert!(screen.contains("Tab agents"), "{screen}");
     super::research_live::handle_key(&mut app, KeyCode::Tab.into());
-    assert_eq!(app.popup, Popup::Subagents);
+    assert_eq!(app.popup, Popup::Agents);
     assert!(app.research.live_input.is_empty(), "Tab is not steer text");
     std::fs::remove_dir_all(&app.space.root).unwrap();
 }

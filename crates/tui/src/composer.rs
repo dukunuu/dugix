@@ -13,11 +13,30 @@ use anyhow::Result;
 use ratatui::style::{Color, Style};
 use tui_textarea::{CursorMove, TextArea};
 
-use dugix_core::app::{AppCommand, Match, PendingEditor, Popup};
+use dugix_core::app::{AppCommand, Command, Match, PendingEditor, Popup};
 
 use crate::app_view::AppView;
 
 const COMPOSER_MULTI_CLICK: Duration = Duration::from_millis(400);
+
+/// Shown after `/mode `; `Match::Builtin` keeps Tab-insert and Enter-run working.
+const MODE_CHOICES: &[Command] = &[
+    Command {
+        name: "mode chat",
+        desc: "chat without workspace tools",
+        aliases: &[],
+    },
+    Command {
+        name: "mode agent",
+        desc: "work in a directory; ask before changes",
+        aliases: &[],
+    },
+    Command {
+        name: "mode auto",
+        desc: "work in a directory; auto-approve eligible actions",
+        aliases: &[],
+    },
+];
 
 #[derive(Debug, PartialEq, Eq)]
 enum UserCommand {
@@ -228,6 +247,7 @@ impl AppView {
     }
 
     pub fn set_input(&mut self, text: &str) {
+        self.cmd_selected = 0;
         self.shell_state = None;
         self.shell_completion_rx = None;
         let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
@@ -239,6 +259,7 @@ impl AppView {
     }
 
     pub fn clear_input(&mut self) {
+        self.cmd_selected = 0;
         self.shell_state = None;
         self.shell_completion_rx = None;
         self.input = new_textarea();
@@ -601,7 +622,22 @@ impl AppView {
         let Some(rest) = text.strip_prefix('/') else {
             return Vec::new();
         };
-        if rest.contains(char::is_whitespace) {
+        if let Some(query) = rest
+            .strip_prefix("mode")
+            .and_then(|tail| tail.strip_prefix(char::is_whitespace))
+        {
+            let query = query.trim_start();
+            if !query.contains(char::is_whitespace) {
+                return MODE_CHOICES
+                    .iter()
+                    .filter(|choice| choice.name["mode ".len()..].starts_with(query))
+                    .map(Match::Builtin)
+                    .collect();
+            }
+            return Vec::new();
+        }
+        // Compatibility commands still run when typed, but never enter the menu.
+        if matches!(rest, "chat" | "auto") || rest.contains(char::is_whitespace) {
             return Vec::new();
         }
         let mut scored: Vec<(i32, Match)> = dugix_core::app::COMMANDS
@@ -639,7 +675,7 @@ impl AppView {
         };
         let name = matches[idx].name().to_string();
         self.cmd_selected = 0;
-        if run {
+        if run && !name.starts_with("mode ") {
             self.clear_input();
             self.run_command(&name)?;
         } else {
@@ -984,7 +1020,7 @@ impl AppView {
             }
             AppCommand::OpenImage { target } => self.open_image_command(&target),
             AppCommand::OpenLibrary => crate::ui::popups::library::open(self),
-            AppCommand::OpenSubagents => crate::ui::popups::subagents::open(self),
+            AppCommand::OpenAgents => crate::ui::popups::fleet::open(self),
             AppCommand::OpenStudio { deck } => {
                 if let Err(error) = self.open_studio(deck.as_deref()) {
                     self.push_status(format!("{error:#}"));
@@ -1353,6 +1389,26 @@ mod tests {
         assert_eq!(a.command_matches().len(), dugix_core::app::COMMANDS.len());
         a.set_input("/new foo");
         assert!(a.command_matches().is_empty());
+
+        // `/mode ` narrows to its choices; Enter on "mode" only fills, never runs.
+        a.set_input("/mode ");
+        assert_eq!(
+            a.command_matches()
+                .iter()
+                .map(Match::name)
+                .collect::<Vec<_>>(),
+            ["mode chat", "mode agent", "mode auto"]
+        );
+        a.set_input("/mode a");
+        assert_eq!(a.command_matches()[0].name(), "mode agent");
+        a.set_input("/mode ");
+        a.accept_command(false).unwrap();
+        assert_eq!(a.input_text(), "/mode chat ");
+
+        // The old mode commands no longer compete with `/agents`.
+        a.set_input("/agent");
+        assert!(!a.command_matches().iter().any(|m| m.name() == "agent"));
+        assert_eq!(a.command_matches()[0].name(), "agents");
 
         // Alias fuzzy-matches to the canonical command.
         a.set_input("/history");

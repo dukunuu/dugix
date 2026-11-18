@@ -168,13 +168,8 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "agents",
-        desc: "this conversation's sub-agents: live transcripts, steps, tokens and cost",
-        aliases: &["subagents", "sub-agents"],
-    },
-    Command {
-        name: "fleet",
-        desc: "run Claude Code, Codex, pi or OpenCode inside Dugix: start, watch, steer and stop them from one board",
-        aliases: &["herd"],
+        desc: "one board for built-in sub-agents and fleet sessions: transcripts, terminals, status",
+        aliases: &["subagents", "sub-agents", "fleet", "herd"],
     },
     Command {
         name: "library",
@@ -232,23 +227,13 @@ pub const COMMANDS: &[Command] = &[
         aliases: &[],
     },
     Command {
-        name: "agent",
-        desc: "work in a directory: read, edit, run — /agent [path]",
+        name: "mode",
+        desc: "switch work mode: chat, agent, or auto",
         aliases: &[],
     },
     Command {
         name: "improve",
         desc: "improve dugix in a review worktree — /improve <what>",
-        aliases: &[],
-    },
-    Command {
-        name: "chat",
-        desc: "back to plain chat (no workspace)",
-        aliases: &[],
-    },
-    Command {
-        name: "auto",
-        desc: "toggle agent / agent·auto approval policy",
         aliases: &[],
     },
     Command {
@@ -494,7 +479,7 @@ pub enum AppCommand {
         deck: Option<String>,
     },
     OpenLibrary,
-    OpenSubagents,
+    OpenAgents,
     OpenImage {
         target: String,
     },
@@ -592,6 +577,28 @@ impl App {
         }
     }
 
+    fn parse_work_mode(&self, value: &str) -> std::result::Result<AppCommand, String> {
+        let (name, path) = value
+            .split_once(char::is_whitespace)
+            .map_or((value, ""), |(name, path)| (name, path.trim()));
+        let mode = match name {
+            "chat" if path.is_empty() => WorkMode::Chat,
+            "agent" => WorkMode::Agent,
+            "auto" => WorkMode::AgentAuto,
+            _ => return Err("usage: /mode chat | /mode agent [path] | /mode auto [path]".into()),
+        };
+        let root = if !mode.is_agent() {
+            None
+        } else if path.is_empty() {
+            self.workspace
+                .as_ref()
+                .map(|workspace| workspace.root().to_string_lossy().into_owned())
+        } else {
+            Some(path.to_owned())
+        };
+        Ok(AppCommand::SetWorkMode { mode, root })
+    }
+
     /// Parse a command line without its leading slash, resolving aliases and skills.
     #[allow(clippy::too_many_lines)]
     pub fn parse_command(&self, cmd: &str) -> std::result::Result<AppCommand, String> {
@@ -602,6 +609,31 @@ impl App {
             });
         }
         let token = cmd.split_whitespace().next().unwrap_or("");
+        // Hidden compatibility commands still parse without entering autocomplete.
+        if matches!(token, "agent" | "chat" | "auto") {
+            let canonical = token;
+            let rest = |cmd: &str, token: &str| cmd[token.len()..].trim().to_string();
+            return match canonical {
+                "agent" => {
+                    let root = rest(cmd, token);
+                    Ok(AppCommand::SetWorkMode {
+                        mode: WorkMode::Agent,
+                        root: (!root.is_empty()).then_some(root),
+                    })
+                }
+                "chat" => Ok(AppCommand::SetWorkMode {
+                    mode: WorkMode::Chat,
+                    root: None,
+                }),
+                _ => Ok(AppCommand::ToggleAuto),
+            };
+        }
+        // `/fleet <agent> [job]`, `shell`, `send`, `check`, `merge`, `stop` are argument
+        // shortcuts, not the aliases that would otherwise open the unified board.
+        if token == "fleet" {
+            let arg = cmd["fleet".len()..].trim_start();
+            return super::fleet::parse(arg).map(|action| AppCommand::Fleet { action });
+        }
         let canonical = COMMANDS
             .iter()
             .find(|c| c.name == token || c.aliases.contains(&token))
@@ -657,12 +689,10 @@ impl App {
                 deck: Some(rest(cmd, token)).filter(|deck| !deck.is_empty()),
             }),
             "library" => Ok(AppCommand::OpenLibrary),
-            "agents" => Ok(AppCommand::OpenSubagents),
+            // Bare `/fleet` and its aliases open the same unified agents board.
+            "agents" | "fleet" => Ok(AppCommand::OpenAgents),
             "queue" => {
                 super::queue::parse(&rest(cmd, token)).map(|action| AppCommand::Queue { action })
-            }
-            "fleet" => {
-                super::fleet::parse(&rest(cmd, token)).map(|action| AppCommand::Fleet { action })
             }
             "connectors" => parse_connectors(&rest(cmd, token)),
             "pin-panel" => parse_pin_panel(token, &rest(cmd, token)),
@@ -672,19 +702,8 @@ impl App {
             }),
             "export" => Ok(AppCommand::Export),
             "memory" => parse_memory(&rest(cmd, token)),
-            "agent" => {
-                let root = rest(cmd, token);
-                Ok(AppCommand::SetWorkMode {
-                    mode: WorkMode::Agent,
-                    root: (!root.is_empty()).then_some(root),
-                })
-            }
+            "mode" => self.parse_work_mode(&rest(cmd, token)),
             "improve" => improve_command(rest(cmd, token)),
-            "auto" => Ok(AppCommand::ToggleAuto),
-            "chat" => Ok(AppCommand::SetWorkMode {
-                mode: WorkMode::Chat,
-                root: None,
-            }),
             "incognito" => Ok(AppCommand::Incognito {
                 on: !self.incognito,
             }),
@@ -745,7 +764,7 @@ impl App {
             | AppCommand::PinPanel { .. }
             | AppCommand::OpenStudio { .. }
             | AppCommand::OpenLibrary
-            | AppCommand::OpenSubagents
+            | AppCommand::OpenAgents
             | AppCommand::OpenImage { .. }
             | AppCommand::OpenUsage
             | AppCommand::OpenJobForm

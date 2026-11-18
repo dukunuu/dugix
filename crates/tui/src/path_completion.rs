@@ -37,8 +37,8 @@ impl Kind {
     }
 }
 
-/// The commands below each take a single, unquoted argument (the whole tail).
-/// Return its byte offset so completion preserves the command, aliases and spaces.
+/// Return the kind and byte offset of a command's unquoted path argument.
+/// Completion preserves the command, any mode name, aliases, and spaces.
 pub(crate) fn argument(text: &str) -> Option<(Kind, usize)> {
     if text.contains('\n') {
         return None;
@@ -48,15 +48,25 @@ pub(crate) fn argument(text: &str) -> Option<(Kind, usize)> {
     let token = &command[..end];
     let canonical = COMMANDS
         .iter()
-        .find(|c| c.name == token || c.aliases.contains(&token))?
-        .name;
+        .find(|c| c.name == token || c.aliases.contains(&token))
+        .map_or(token, |c| c.name);
+    let mut tail = &command[end..];
     let kind = match canonical {
         "agent" => Kind::Directory,
+        "mode" => {
+            tail = tail.trim_start();
+            let end = tail.find(char::is_whitespace)?;
+            if !matches!(&tail[..end], "agent" | "auto") {
+                return None;
+            }
+            tail = &tail[end..];
+            Kind::Directory
+        }
         "view" => Kind::Image,
         "studio" => Kind::Studio,
         _ => return None,
     };
-    let offset = text.len() - command[end..].trim_start().len();
+    let offset = text.len() - tail.trim_start().len();
     if kind == Kind::Image && crate::image_viewer::is_remote(&text[offset..]) {
         return None;
     }

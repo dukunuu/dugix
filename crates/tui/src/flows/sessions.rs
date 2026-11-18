@@ -101,10 +101,47 @@ impl AppView {
 
     pub fn confirm_session(&mut self) -> Result<()> {
         if let Some(s) = self.selected_session() {
+            self.remember_pin(&s.id);
             self.core.switch_to_session_by_id(&s.id)?;
         }
         self.popup = Popup::None;
         Ok(())
+    }
+
+    /// Pin the current chat under Alt+1…9; on an occupied slot, re-pin.
+    pub fn pin_session(&mut self, slot: usize) {
+        let Some(session) = self.core.session.as_ref().map(|s| s.id.clone()) else {
+            self.push_status("nothing to pin yet — open a chat first".to_string());
+            return;
+        };
+        self.session_pins[slot] = Some(session);
+        self.push_status(format!("pinned to Alt+{}", slot + 1));
+    }
+
+    /// Open the chat pinned to Alt+1…9, or tell the user the slot is free.
+    pub fn open_pin(&mut self, slot: usize) -> Result<()> {
+        let Some(id) = self.session_pins[slot].clone() else {
+            self.push_status(format!("Alt+{} is not pinned", slot + 1));
+            return Ok(());
+        };
+        if self.core.db.get_session(&id)?.is_none() {
+            self.session_pins[slot] = None;
+            self.push_status("that pinned chat was deleted".to_string());
+            return Ok(());
+        }
+        self.core.switch_to_session_by_id(&id)?;
+        Ok(())
+    }
+
+    fn remember_pin(&mut self, id: &str) {
+        if let Some(slot) = self
+            .session_pins
+            .iter()
+            .position(|pin| pin.as_deref() == Some(id))
+            && slot != 0
+        {
+            self.session_pins.swap(0, slot);
+        }
     }
 }
 
@@ -235,5 +272,53 @@ mod tests {
 
         a.session_filter = "pasta".into();
         assert_eq!(a.filtered_sessions()[0].id, s2.id);
+    }
+
+    #[test]
+    fn pins_open_and_repin_sessions_for_this_run_only() {
+        let db = Db::open_in_memory().unwrap();
+        let mut a = AppView::new(App::new(db, Some("k"), test_space()));
+        let space = a.active_space.id.clone();
+        let first = a
+            .core
+            .db
+            .create_session("first", "a/b", &space, "chat")
+            .unwrap();
+        let second = a
+            .core
+            .db
+            .create_session("second", "a/b", &space, "chat")
+            .unwrap();
+
+        a.core.session = Some(first.clone());
+        a.pin_session(2);
+        assert_eq!(a.session_pins[2].as_deref(), Some(first.id.as_str()));
+
+        a.core.session = Some(second.clone());
+        a.pin_session(0);
+        a.open_pin(2).unwrap();
+        assert_eq!(
+            a.session.as_ref().map(|s| s.id.as_str()),
+            Some(first.id.as_str())
+        );
+
+        // Opening through the picker promotes the chat to slot 1.
+        a.core.caches.sessions = a.core.db.list_sessions(&space).unwrap();
+        a.session_selected = a
+            .filtered_sessions()
+            .iter()
+            .position(|s| s.id == second.id)
+            .unwrap();
+        a.confirm_session().unwrap();
+        assert_eq!(a.session_pins[0].as_deref(), Some(second.id.as_str()));
+
+        // A deleted pin clears instead of switching to a missing chat.
+        a.core.db.delete_session(&first.id).unwrap();
+        a.open_pin(2).unwrap();
+        assert_eq!(a.session_pins[2], None);
+        assert_eq!(
+            a.session.as_ref().map(|s| s.id.as_str()),
+            Some(second.id.as_str())
+        );
     }
 }

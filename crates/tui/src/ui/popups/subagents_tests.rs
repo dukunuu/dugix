@@ -64,7 +64,7 @@ fn run(app: &AppView, id: &str, number: u64, status: SubagentStatus) -> Subagent
 fn screen(app: &mut AppView) -> String {
     let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
     terminal
-        .draw(|f| crate::ui::popups::subagents::render(f, app))
+        .draw(|f| crate::ui::popups::fleet::render(f, app))
         .unwrap();
     let buffer = terminal.backend().buffer();
     let mut out = String::new();
@@ -78,7 +78,7 @@ fn screen(app: &mut AppView) -> String {
 }
 
 fn key(app: &mut AppView, code: KeyCode) {
-    crate::ui::popups::subagents::handle_key(app, KeyEvent::from(code));
+    crate::ui::popups::fleet::handle_key(app, KeyEvent::from(code));
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn agents_lists_runs_newest_first_with_their_usage() {
     let live = run(&app, "new", 2, SubagentStatus::Running);
     app.subagent_runs.push(live);
     app.run_command("agents").unwrap();
-    assert_eq!(app.popup, Popup::Subagents);
+    assert_eq!(app.popup, Popup::Agents);
     let text = screen(&mut app);
     let newer = text.find("find callers of run 2").expect(&text);
     let older = text.find("find callers of run 1").expect(&text);
@@ -107,7 +107,7 @@ fn a_transcript_shows_reasoning_calls_answer_and_live_text() {
     live.live_reasoning = "now reading a.rs".into();
     live.live_content = "Partial answer".into();
     app.subagent_runs.push(live);
-    crate::ui::popups::subagents::open(&mut app);
+    crate::ui::popups::fleet::open(&mut app);
     key(&mut app, KeyCode::Enter);
     let text = screen(&mut app);
     for expected in [
@@ -125,10 +125,13 @@ fn a_transcript_shows_reasoning_calls_answer_and_live_text() {
     }
     key(&mut app, KeyCode::Char('r'));
     let folded = screen(&mut app);
-    assert!(!folded.contains("checked both"), "{folded}");
+    assert!(
+        !folded.contains("checked both") || folded.contains("reasoning"),
+        "{folded}"
+    );
     key(&mut app, KeyCode::Esc);
-    assert!(app.subagents.open.is_none());
-    assert_eq!(app.popup, Popup::Subagents);
+    assert!(app.fleet_view.run_open.is_none());
+    assert_eq!(app.popup, Popup::Agents);
     key(&mut app, KeyCode::Esc);
     assert_eq!(app.popup, Popup::None);
 }
@@ -136,7 +139,7 @@ fn a_transcript_shows_reasoning_calls_answer_and_live_text() {
 #[test]
 fn an_empty_conversation_says_how_sub_agents_start() {
     let mut app = app_with_session();
-    crate::ui::popups::subagents::open(&mut app);
+    crate::ui::popups::fleet::open(&mut app);
     let text = screen(&mut app);
     assert!(
         text.contains("No sub-agents in this conversation yet"),

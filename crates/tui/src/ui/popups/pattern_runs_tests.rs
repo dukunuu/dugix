@@ -5,7 +5,7 @@ use dugix_core::app::{Popup, SubagentRun, SubagentStatus};
 use dugix_core::jobs::{Job, JobRun, JobSpec};
 
 use super::tests::{render_to_string, test_app};
-use super::{harness, jobs, procs, subagents};
+use super::{fleet, harness, jobs, procs};
 use crate::app_view::AppView;
 
 fn assert_frame(screen: &str, title: &str, count: &str) {
@@ -131,9 +131,9 @@ fn subagents_frame_keeps_counts_above_and_keys_below() {
     let mut app = test_app();
     app.settings.hide_hints = false;
     add_subagent(&mut app);
-    subagents::open(&mut app);
-    let screen = render_to_string(110, 30, |f| subagents::render(f, &app));
-    assert_frame(&screen, "Sub-agents", "1 run · $0.0123 total");
+    fleet::open(&mut app);
+    let screen = render_to_string(110, 30, |f| fleet::render(f, &app));
+    assert_frame(&screen, "Agents · runs", "1 run · $0.0123 total");
     cleanup(app);
 }
 
@@ -321,14 +321,14 @@ fn subagents_q_does_not_close_list_or_transcript() {
     let mut app = test_app();
     app.settings.hide_hints = false;
     add_subagent(&mut app);
-    subagents::open(&mut app);
-    subagents::handle_key(&mut app, KeyCode::Char('q').into());
-    assert_eq!(app.popup, Popup::Subagents);
-    subagents::handle_key(&mut app, KeyCode::Enter.into());
-    subagents::handle_key(&mut app, KeyCode::Char('q').into());
-    assert_eq!(app.popup, Popup::Subagents);
-    assert_eq!(app.subagents.open.as_deref(), Some("helper"));
-    let screen = render_to_string(110, 30, |f| subagents::render(f, &app));
+    fleet::open(&mut app);
+    fleet::handle_key(&mut app, KeyCode::Char('q').into());
+    assert_eq!(app.popup, Popup::Agents);
+    fleet::handle_key(&mut app, KeyCode::Enter.into());
+    fleet::handle_key(&mut app, KeyCode::Char('q').into());
+    assert_eq!(app.popup, Popup::Agents);
+    assert_eq!(app.fleet_view.run_open.as_deref(), Some("helper"));
+    let screen = render_to_string(110, 30, |f| fleet::render(f, &app));
     let top = screen.lines().find(|line| line.contains('╭')).unwrap();
     assert!(top.contains(" Sub-agent #1 "), "{screen}");
     assert!(top.contains(" read-only · 321 tokens · 4s "), "{screen}");
@@ -336,14 +336,17 @@ fn subagents_q_does_not_close_list_or_transcript() {
         screen.contains("↑↓ scroll · t tools · r reasoning · ←→ runs · Esc back"),
         "{screen}"
     );
-    subagents::handle_key(&mut app, KeyCode::Char('k').into());
-    assert_eq!(app.subagents.scroll, 1);
-    subagents::handle_key(&mut app, KeyCode::Char('j').into());
-    assert_eq!(app.subagents.scroll, 0);
-    subagents::handle_key(&mut app, KeyCode::Esc.into());
-    assert!(app.subagents.open.is_none());
-    assert_eq!(app.popup, Popup::Subagents);
-    subagents::handle_key(&mut app, KeyCode::Esc.into());
+    fleet::handle_key(&mut app, KeyCode::Down.into());
+    assert_eq!(
+        app.fleet_view.run_scroll, 0,
+        "Down scrolls away from the end; Up follows it"
+    );
+    fleet::handle_key(&mut app, KeyCode::Up.into());
+    assert_eq!(app.fleet_view.run_scroll, 1, "Up scrolls up from the end");
+    fleet::handle_key(&mut app, KeyCode::Esc.into()).unwrap();
+    assert!(app.fleet_view.run_open.is_none());
+    assert_eq!(app.popup, Popup::Agents);
+    fleet::handle_key(&mut app, KeyCode::Esc.into()).unwrap();
     assert_eq!(app.popup, Popup::None);
     cleanup(app);
 }
@@ -351,9 +354,9 @@ fn subagents_q_does_not_close_list_or_transcript() {
 #[test]
 fn subagents_without_a_conversation_show_the_empty_state() {
     let mut app = test_app();
-    subagents::open(&mut app);
-    assert_eq!(app.popup, Popup::Subagents);
-    let screen = render_to_string(110, 30, |f| subagents::render(f, &app));
+    fleet::open(&mut app);
+    assert_eq!(app.popup, Popup::Agents);
+    let screen = render_to_string(110, 30, |f| fleet::render(f, &app));
     assert!(screen.contains("No conversation open."), "{screen}");
     cleanup(app);
 }
