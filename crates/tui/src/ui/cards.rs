@@ -621,7 +621,34 @@ pub(super) fn push_assistant_streaming(
     rendered.lines = crate::ui::citations_style::style_citations(rendered.lines, app.theme.accent);
     rendered.lines = crate::ui::citations_style::style_confidence_tags(rendered.lines);
     push_rendered(out, code, blocks, rendered, Some(rail), regions);
+    push_running_tools(out, app, width);
     out.push(Line::from(""));
+}
+
+/// Tool calls the model is waiting on: one row each until its result lands
+/// and the finished card replaces it.
+fn push_running_tools(out: &mut Vec<Line<'static>>, app: &AppView, width: usize) {
+    let running = app.running_tools();
+    if running.is_empty() {
+        return;
+    }
+    let glyph_style = Style::default().fg(app.theme.accent2);
+    let label_width = width.saturating_sub(2).max(8);
+    for (name, args) in running {
+        let label: String = dugix_core::app::running_tool_label(name, args)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(label_width)
+            .collect();
+        out.push(style::event_head(
+            glyph::RUNNING,
+            glyph_style,
+            label,
+            Style::default().fg(app.theme.fg_dim),
+        ));
+    }
 }
 
 /// Splice a `markdown::Rendered` into the running line/code/block vecs,

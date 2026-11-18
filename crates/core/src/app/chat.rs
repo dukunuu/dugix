@@ -366,6 +366,7 @@ impl App {
                 buffer: String::new(),
                 thinking: String::new(),
                 tool_status: None,
+                running_tools: Vec::new(),
                 usage: None,
                 usage_row_id: None,
                 started: std::time::Instant::now(),
@@ -630,6 +631,11 @@ impl App {
                     task.tool_status = Some(s);
                 }
             }
+            StreamEvent::ToolsStarted(calls) => {
+                if let Some(task) = self.chat_tasks.get_mut(&task_id) {
+                    task.running_tools = calls;
+                }
+            }
             StreamEvent::Notice(message) => self.push_status(message),
             StreamEvent::Subagent(update) => {
                 let Some(task) = self.chat_tasks.get(&task_id) else {
@@ -667,6 +673,13 @@ impl App {
                     && let Some(id) = task.usage_row_id
                 {
                     let _ = self.db.add_usage_tool(id, &name);
+                }
+                if let Some(done) = task
+                    .running_tools
+                    .iter()
+                    .position(|(n, a)| *n == name && *a == arguments)
+                {
+                    task.running_tools.remove(done);
                 }
                 // Unattached provider reasoning is display-only and must not be replayed.
                 let streamed_thinking = std::mem::take(&mut task.thinking);

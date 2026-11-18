@@ -793,6 +793,7 @@ mod tests {
             buffer: buffer.into(),
             thinking: thinking.into(),
             tool_status: None,
+            running_tools: Vec::new(),
             usage: None,
             usage_row_id: None,
             started: std::time::Instant::now(),
@@ -805,6 +806,14 @@ mod tests {
     }
 
     /// The rendered text of the first three rows of the history pane.
+    fn full_screen(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>) -> String {
+        let buf = terminal.backend().buffer();
+        buf.content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect()
+    }
+
     fn visible_snapshot(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>) -> String {
         let buf = terminal.backend().buffer();
         let mut out = String::new();
@@ -1227,6 +1236,25 @@ mod tests {
             after.starts_with(&before[..before.len().min(24)]),
             "viewport content jumped: before={before:?} after={after:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn streaming_card_shows_tools_while_they_run() {
+        let mut a = streaming_app("", "Let me look that up.");
+        a.chat_tasks.get_mut(&1).unwrap().running_tools =
+            vec![("fetch_url".into(), r#"{"url":"https://slow.test"}"#.into())];
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 200)).unwrap();
+        terminal.draw(|f| crate::ui::render(f, &mut a)).unwrap();
+        let screen = full_screen(&terminal);
+        assert!(
+            screen.contains("slow.test"),
+            "a running call must be visible before its result: {screen}"
+        );
+
+        a.chat_tasks.get_mut(&1).unwrap().running_tools.clear();
+        terminal.draw(|f| crate::ui::render(f, &mut a)).unwrap();
+        assert!(!full_screen(&terminal).contains("slow.test"));
     }
 
     #[tokio::test]

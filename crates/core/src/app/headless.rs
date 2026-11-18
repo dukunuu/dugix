@@ -114,6 +114,17 @@ impl App {
                             thought = true;
                             note(opts.quiet, "…thinking…");
                         }
+                        StreamEvent::ToolsStarted(calls) => {
+                            for (name, args) in calls {
+                                note(
+                                    opts.quiet,
+                                    format!(
+                                        "running {}",
+                                        crate::app::running_tool_label(name, args)
+                                    ),
+                                );
+                            }
+                        }
                         StreamEvent::Status(s) if *s != last_status => {
                             note(opts.quiet, s);
                             last_status.clone_from(s);

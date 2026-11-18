@@ -527,6 +527,7 @@ async fn reply_completion_masks_incognito_in_memory_only_and_never_mid_turn() {
             buffer: "finished answer".into(),
             thinking: String::new(),
             tool_status: None,
+            running_tools: Vec::new(),
             usage: None,
             usage_row_id: None,
             started: std::time::Instant::now(),

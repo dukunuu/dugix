@@ -1699,12 +1699,14 @@ impl OpenRouter {
                         .iter()
                         .map(|call| (call.name.clone(), call.arguments.clone()))
                         .collect();
+                    // Announce the calls before running them: a slow tool must
+                    // be visible while it runs, not only once it returns.
+                    let _ = tx.send(StreamEvent::ToolsStarted(pending.clone()));
                     let results = crate::tools::run_scheduled(&*toolbox, &pending).await;
                     // Image messages wait until every tool result is in: providers
                     // reject a user message between results of the same step.
                     let mut image_messages = Vec::new();
                     for (index, (call, (result, status))) in calls.iter().zip(results).enumerate() {
-                        let _ = tx.send(StreamEvent::Status("Running tool…".to_string()));
                         let _ = tx.send(StreamEvent::Status(status));
                         let _ = tx.send(StreamEvent::ToolCall {
                             id: call.id.clone(),

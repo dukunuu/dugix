@@ -173,6 +173,7 @@ async fn finalized_image_repair_is_stored_and_replayed_exactly() {
         buffer: hero(&bad),
         thinking: String::new(),
         tool_status: None,
+        running_tools: Vec::new(),
         usage: None,
         usage_row_id: None,
         started: std::time::Instant::now(),

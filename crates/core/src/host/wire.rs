@@ -296,6 +296,7 @@ impl From<StreamEvent> for WireStreamEvent {
             StreamEvent::Reasoning(r) => Self::Reasoning(r),
             StreamEvent::Usage(u) => Self::Usage(u.into()),
             StreamEvent::Status(s) | StreamEvent::Notice(s) => Self::Status(s),
+            StreamEvent::ToolsStarted(calls) => Self::Status(running_status(&calls)),
             StreamEvent::ToolCall {
                 name,
                 arguments,
@@ -312,6 +313,12 @@ impl From<StreamEvent> for WireStreamEvent {
             StreamEvent::Subagent(update) => Self::Status(subagent_status(&update)),
         }
     }
+}
+
+/// Starting tool calls as one status line for thin clients.
+fn running_status(calls: &[(String, String)]) -> String {
+    let names: Vec<&str> = calls.iter().map(|(name, _)| name.as_str()).collect();
+    format!("running {}", names.join(", "))
 }
 
 /// A sub-agent step as one status line for thin clients.

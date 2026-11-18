@@ -788,6 +788,9 @@ pub struct ChatTask {
     pub buffer: String,
     pub thinking: String,
     pub tool_status: Option<String>,
+    /// Calls announced by `ToolsStarted` whose `ToolCall` has not arrived, as
+    /// `(name, arguments)` in call order.
+    pub running_tools: Vec<(String, String)>,
     pub usage: Option<Usage>,
     /// Latest usage row, revised in place by trailing `OpenCode` Zen cost events.
     pub usage_row_id: Option<i64>,
@@ -1922,6 +1925,12 @@ impl App {
             .and_then(|task| (!task.thinking.is_empty()).then_some(task.thinking.as_str()))
     }
 
+    /// The viewed reply's tool calls that are still running, in call order.
+    pub fn running_tools(&self) -> &[(String, String)] {
+        self.active_chat_task()
+            .map_or(&[], |task| task.running_tools.as_slice())
+    }
+
     pub fn push_status(&mut self, s: impl Into<String>) {
         self.pending_events.push_back(AppEvent::Status(s.into()));
     }
@@ -2340,6 +2349,23 @@ pub fn send_system_notification(title: &str, body: &str) {
     }
     #[cfg(any(not(target_os = "linux"), test))]
     let _ = (title, body);
+}
+
+/// A call that has not returned, worded like its finished card minus the
+/// result: `read src/main.rs`, `search/web "rust tui"`.
+pub fn running_tool_label(name: &str, args: &str) -> String {
+    let view = tool_call_view(name, args, "");
+    let label = if view.verb.is_empty() || !view.batch.is_empty() {
+        view.target
+    } else {
+        format!("{} {}", view.verb, view.target)
+    };
+    let label = label.trim().trim_end_matches(['→', ' ']).trim_end();
+    if label.is_empty() {
+        name.to_string()
+    } else {
+        label.to_string()
+    }
 }
 
 #[allow(clippy::too_many_lines)]

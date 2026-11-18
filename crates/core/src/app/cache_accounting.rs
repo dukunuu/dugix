@@ -128,6 +128,7 @@ mod tests {
             buffer: String::new(),
             thinking: String::new(),
             tool_status: None,
+            running_tools: Vec::new(),
             usage: None,
             usage_row_id: None,
             started: std::time::Instant::now(),

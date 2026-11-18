@@ -413,6 +413,7 @@ async fn finishing_or_cancelling_chat_clears_its_pending_approval() {
                 buffer: String::new(),
                 thinking: String::new(),
                 tool_status: None,
+                running_tools: Vec::new(),
                 usage: None,
                 usage_row_id: None,
                 started: std::time::Instant::now(),
@@ -2885,6 +2886,7 @@ async fn streaming_context_estimate_does_not_shrink_below_last_exact_total() {
             buffer: String::new(),
             thinking: String::new(),
             tool_status: None,
+            running_tools: Vec::new(),
             usage: None,
             usage_row_id: None,
             started: std::time::Instant::now(),
@@ -4828,6 +4830,7 @@ fn insert_chat_task(app: &mut App, session_id: &str) {
             buffer: String::new(),
             thinking: String::new(),
             tool_status: None,
+            running_tools: Vec::new(),
             usage: None,
             usage_row_id: None,
             started: std::time::Instant::now(),
@@ -6542,4 +6545,75 @@ fn the_media_tool_exists_only_where_the_active_backend_can_generate() {
     );
     a.pick_model("a/chat").unwrap();
     assert!(media_actions(&a).is_some());
+}
+
+#[tokio::test]
+async fn tools_started_shows_calls_until_each_result_lands() {
+    let mut a = app_with_key();
+    let task = tokio::spawn(async {});
+    let abort = task.abort_handle();
+    let _ = task.await;
+    a.chat_tasks.insert(
+        1,
+        ChatTask {
+            id: 1,
+            session_id: String::new(),
+            session_title: String::new(),
+            space_id: String::new(),
+            model: "a/one".into(),
+            model_id: "a/one".into(),
+            backend: BackendTag::OpenRouter,
+            incognito: true,
+            buffer: String::new(),
+            thinking: String::new(),
+            tool_status: None,
+            running_tools: Vec::new(),
+            usage: None,
+            usage_row_id: None,
+            started: std::time::Instant::now(),
+            thinking_idx: 0,
+            spinner_color: SpinnerColor::Green,
+            abort,
+        },
+    );
+    let calls = vec![
+        (
+            "fetch_url".to_string(),
+            r#"{"url":"https://a.test"}"#.to_string(),
+        ),
+        (
+            "fetch_url".to_string(),
+            r#"{"url":"https://b.test"}"#.to_string(),
+        ),
+    ];
+    a.on_chat_event(1, StreamEvent::ToolsStarted(calls.clone()))
+        .unwrap();
+    assert_eq!(a.chat_tasks[&1].running_tools, calls);
+
+    a.on_chat_event(
+        1,
+        StreamEvent::ToolCall {
+            id: "c1".into(),
+            reasoning: None,
+            assistant_content: None,
+            step_start: true,
+            name: calls[0].0.clone(),
+            arguments: calls[0].1.clone(),
+            result: "ok".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        a.chat_tasks[&1].running_tools,
+        &calls[1..],
+        "only the finished call leaves"
+    );
+}
+
+#[test]
+fn running_tool_label_drops_the_missing_result() {
+    let label = super::running_tool_label("fetch_url", r#"{"url":"https://a.test"}"#);
+    assert!(label.contains("a.test"), "{label}");
+    assert!(!label.ends_with('→'), "{label}");
+    assert!(super::running_tool_label("mystery", "{}").starts_with("mystery"));
 }

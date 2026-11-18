@@ -405,6 +405,10 @@ pub enum StreamEvent {
     /// A tool is about to run (e.g. "Searching the web…"), shown next to the
     /// thinking spinner while the model waits on the result.
     Status(String),
+    /// One step's tool calls are about to run, in call order, as
+    /// `(name, arguments)`. Each later `ToolCall` reports one of them done, so
+    /// a frontend can show a call while it is still running.
+    ToolsStarted(Vec<(String, String)>),
     /// A tool finished: shown (and persisted) as its own transcript block.
     ToolCall {
         /// The provider's stable call id, retained for exact replay. It is
