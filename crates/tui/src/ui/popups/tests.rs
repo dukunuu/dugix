@@ -34,6 +34,62 @@ pub(super) fn render_to_string(
 }
 
 #[test]
+fn typed_import_path_suggests_files_and_tab_inserts_before_import() {
+    use crossterm::event::KeyCode;
+    use dugix_core::app::{FilesMode, FilesTab};
+    let mut app = test_app();
+    let root = app.space.root.clone();
+    let path = root.join("some notes.txt");
+    std::fs::write(&path, "notes").unwrap();
+    app.open_files_popup(FilesTab::Files);
+    app.start_files_add();
+    app.paste(&format!("{}/some", root.display()));
+    let rendered = render_to_string(100, 24, |frame| super::files::render(frame, &app));
+    assert!(rendered.contains("some notes.txt"));
+    super::files::handle_key(&mut app, KeyCode::Tab.into()).unwrap();
+    assert_eq!(app.files_edit, path.to_str().unwrap());
+    assert!(app.files_mode == FilesMode::Add);
+    super::files::handle_key(&mut app, KeyCode::Enter.into()).unwrap();
+    assert!(
+        app.caches
+            .files
+            .iter()
+            .any(|file| file.name == "some notes.txt")
+    );
+    drop(app);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn job_form_completes_only_the_workspace_field() {
+    use crossterm::event::KeyCode;
+    let mut app = test_app();
+    let root = app.space.root.clone();
+    let workspace = root.join("test workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::write(root.join("test file.txt"), "not a directory").unwrap();
+    let prefix = format!("{}/test", root.display());
+    app.run_command("job new").unwrap();
+
+    app.paste(&prefix);
+    super::jobs::handle_key(&mut app, KeyCode::Tab.into()).unwrap();
+    assert_eq!(app.jobs_popup.form.as_ref().unwrap().field, 1);
+    super::jobs::handle_key(&mut app, KeyCode::Enter.into()).unwrap();
+    app.paste(&prefix);
+    let rendered = render_to_string(100, 28, |frame| super::jobs::render(frame, &app));
+    assert!(rendered.contains("test workspace/"));
+    assert!(!rendered.contains("test file.txt"));
+    super::jobs::handle_key(&mut app, KeyCode::Tab.into()).unwrap();
+    let form = app.jobs_popup.form.as_ref().unwrap();
+    assert_eq!(form.values[2], format!("{}/", workspace.display()));
+    assert_eq!(form.field, 2);
+    super::jobs::handle_key(&mut app, KeyCode::Enter.into()).unwrap();
+    assert_eq!(app.jobs_popup.form.as_ref().unwrap().field, 3);
+    drop(app);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn jobs_popup_two_jobs_and_parked_run_snapshot() {
     use dugix_core::jobs::{Job, JobRun, JobSpec};
 

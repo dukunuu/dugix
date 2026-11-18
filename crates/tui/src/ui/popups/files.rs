@@ -82,7 +82,12 @@ fn render_files(f: &mut Frame, app: &AppView) {
     let (title, hints) = match app.files_mode {
         FilesMode::Add => (
             "Import file",
-            vec![hint(keys::ENTER, "import"), hint(keys::ESC, "cancel")],
+            vec![
+                hint(keys::MOVE, ""),
+                hint(keys::TAB, "insert"),
+                hint(keys::ENTER, "import"),
+                hint(keys::ESC, "cancel"),
+            ],
         ),
         FilesMode::Rename => (
             "Rename file",
@@ -130,6 +135,10 @@ fn render_files(f: &mut Frame, app: &AppView) {
     inner = chrome::render_tabs(f, inner, &["Files", "Images", "Scripts"], 0, &app.theme);
     if matches!(app.files_mode, FilesMode::Add | FilesMode::Rename) {
         inner = chrome::render_field(f, inner, "✎", &app.files_edit, "", true, &app.theme);
+        if app.files_mode == FilesMode::Add {
+            crate::ui::input::render_path_rows(f, app, inner, &app.import_paths_menu);
+            return;
+        }
     } else if app.files_mode == FilesMode::Browse {
         inner = chrome::render_field(
             f,
@@ -465,8 +474,9 @@ fn render_scripts(f: &mut Frame, app: &AppView) {
 }
 
 pub fn handle_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
-    let picking = app.files_tab == FilesTab::Files && app.files_mode == FilesMode::Pick;
-    if key.code == KeyCode::Tab && !picking {
+    let path_input = app.files_tab == FilesTab::Files
+        && matches!(app.files_mode, FilesMode::Pick | FilesMode::Add);
+    if key.code == KeyCode::Tab && !path_input {
         app.files_tab = match app.files_tab {
             FilesTab::Files => FilesTab::Images,
             FilesTab::Images => FilesTab::Scripts,
@@ -503,26 +513,41 @@ pub fn handle_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
     }
 }
 
+fn handle_path_edit(app: &mut AppView, key: KeyEvent) {
+    use super::{EditAction, classify_edit_key};
+    if app.files_mode == FilesMode::Add {
+        use crate::path_completion::Action;
+        match app.import_paths_menu.key(key) {
+            Action::Insert(path) => {
+                app.files_edit = path;
+                app.refresh_import_paths();
+                return;
+            }
+            Action::Handled => return,
+            Action::None => {}
+        }
+    }
+    match classify_edit_key(key) {
+        Some(EditAction::Cancel) => app.files_mode = FilesMode::Browse,
+        Some(EditAction::Save) if app.files_mode == FilesMode::Add => app.confirm_files_add(),
+        Some(EditAction::Save) => app.confirm_files_rename(),
+        Some(EditAction::Backspace) => {
+            app.files_edit.pop();
+        }
+        Some(EditAction::Push(c)) => app.files_edit.push(c),
+        None => {}
+    }
+    if app.files_mode == FilesMode::Add {
+        app.refresh_import_paths();
+    }
+}
+
 fn handle_files_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
     use super::{
-        BrowseAction, ConfirmDeleteAction, EditAction, classify_browse_key,
-        classify_confirm_delete_key, classify_edit_key,
+        BrowseAction, ConfirmDeleteAction, classify_browse_key, classify_confirm_delete_key,
     };
     match app.files_mode {
-        FilesMode::Add | FilesMode::Rename => match classify_edit_key(key) {
-            Some(EditAction::Cancel) => app.files_mode = FilesMode::Browse,
-            Some(EditAction::Save) if app.files_mode == FilesMode::Add => {
-                app.confirm_files_add();
-            }
-            Some(EditAction::Save) => {
-                app.confirm_files_rename();
-            }
-            Some(EditAction::Backspace) => {
-                app.files_edit.pop();
-            }
-            Some(EditAction::Push(c)) => app.files_edit.push(c),
-            None => {}
-        },
+        FilesMode::Add | FilesMode::Rename => handle_path_edit(app, key),
         FilesMode::ConfirmDelete => match classify_confirm_delete_key(key) {
             Some(ConfirmDeleteAction::Yes) => app.confirm_files_delete()?,
             Some(ConfirmDeleteAction::No) => app.files_mode = FilesMode::Browse,

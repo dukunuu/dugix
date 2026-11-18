@@ -235,6 +235,7 @@ impl AppView {
         let col = lines.last().map_or(0, |l| l.chars().count());
         self.input.set_lines(lines, (row, col));
         self.vim.reset();
+        self.refresh_command_paths();
     }
 
     pub fn clear_input(&mut self) {
@@ -242,6 +243,7 @@ impl AppView {
         self.shell_completion_rx = None;
         self.input = new_textarea();
         self.vim.reset();
+        self.command_paths.reset();
     }
 
     pub fn copy_selection(&mut self) {
@@ -302,25 +304,26 @@ impl AppView {
         }
         match self.popup {
             Popup::None => {
-                if let Some(path) = pasted_file_path(text) {
+                let path_argument = crate::path_completion::argument(&self.input_text()).is_some();
+                if !path_argument && let Some(path) = pasted_file_path(text) {
                     self.open_files_popup(dugix_core::app::FilesTab::Files);
                     self.start_files_add();
                     self.files_edit = path.to_string_lossy().to_string();
+                    self.refresh_import_paths();
                     self.push_status(
                         "import this file? Enter to confirm · Esc to cancel".to_string(),
                     );
                     return;
                 }
                 self.input.insert_str(text);
+                self.refresh_at_matches();
             }
             Popup::ImageViewer => self.viewer_drop(text),
             Popup::InteractiveUi => self.interactive.paste(text),
             Popup::Key => self.key_input.push_str(text),
             Popup::Connectors => crate::ui::popups::connectors::paste(self, text),
             Popup::Jobs => {
-                if let Some(form) = &mut self.jobs_popup.form {
-                    form.values[form.field].push_str(text);
-                }
+                crate::ui::popups::jobs::paste_form(self, text);
             }
             Popup::Session if self.session_mode == SessionMode::Rename => {
                 self.session_edit.push_str(text);
@@ -336,6 +339,7 @@ impl AppView {
             }
             Popup::Files if self.files_mode == FilesMode::Add => {
                 self.files_edit.push_str(text);
+                self.refresh_import_paths();
             }
             Popup::Files
                 if self.files_tab == dugix_core::app::FilesTab::Scripts
@@ -679,8 +683,32 @@ impl AppView {
             .map(|(_, _, files)| files.clone())
     }
 
+    pub(crate) fn refresh_command_paths(&mut self) -> bool {
+        use crate::path_completion::{Kind, argument};
+        let text = self.input_text();
+        let Some((kind, offset)) = argument(&text) else {
+            self.command_paths.reset();
+            return false;
+        };
+        self.at_state = None;
+        let space = self.space.files_dir(&self.active_space.name);
+        let cwd = crate::path_completion::cwd();
+        let base = if kind == Kind::Studio { &space } else { &cwd };
+        let fallback = (kind == Kind::Image).then_some(space.as_path());
+        self.command_paths
+            .refresh(kind, &text[offset..], base, fallback);
+        true
+    }
+
+    pub(crate) fn insert_command_path(&mut self, path: &str) {
+        let text = self.input_text();
+        if let Some((_, offset)) = crate::path_completion::argument(&text) {
+            self.replace_shell_word(offset..text.len(), path);
+        }
+    }
+
     pub fn refresh_at_matches(&mut self) {
-        if self.shell_draft() {
+        if self.refresh_command_paths() || self.shell_draft() {
             self.at_state = None;
             return;
         }

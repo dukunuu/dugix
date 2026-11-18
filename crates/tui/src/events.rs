@@ -607,6 +607,8 @@ fn open_new_session(app: &mut AppView, incognito: bool) -> Result<()> {
 
 #[allow(clippy::too_many_lines)]
 fn handle_normal(app: &mut AppView, key: KeyEvent) -> Result<()> {
+    use crate::path_completion::Action;
+
     if app.shell_state.is_some() {
         match key.code {
             KeyCode::Up => {
@@ -662,6 +664,15 @@ fn handle_normal(app: &mut AppView, key: KeyEvent) -> Result<()> {
             }
             _ => {}
         }
+    }
+
+    match app.command_paths.key(key) {
+        Action::Insert(path) => {
+            app.insert_command_path(&path);
+            return Ok(());
+        }
+        Action::Handled => return Ok(()),
+        Action::None => {}
     }
 
     if app.at_state.is_some() {
@@ -1095,6 +1106,65 @@ mod tests {
 
     fn ctrl(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    #[test]
+    fn workspace_path_autocomplete_descends_and_submits_paths_with_spaces() {
+        let mut app = test_app();
+        let root = app.space.root.with_extension("workspaces");
+        let repo = root.join("Projects α/child repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(root.join("Project notes.txt"), []).unwrap();
+        let prefix = format!("/agent  {}/Pro", root.display());
+        app.set_input(&prefix);
+        assert_eq!(
+            app.command_paths.items,
+            [format!("{}/Projects α/", root.display())]
+        );
+        handle_normal(&mut app, KeyCode::Esc.into()).unwrap();
+        assert_eq!(app.input_text(), prefix);
+        assert!(app.command_paths.items.is_empty());
+        handle_normal(&mut app, KeyCode::Char('j').into()).unwrap();
+        handle_normal(&mut app, KeyCode::Tab.into()).unwrap();
+        handle_normal(&mut app, KeyCode::Tab.into()).unwrap();
+        assert_eq!(app.input_text(), format!("/agent  {}/", repo.display()));
+        handle_normal(&mut app, KeyCode::Enter.into()).unwrap();
+        assert_eq!(
+            app.workspace.as_ref().unwrap().root(),
+            repo.canonicalize().unwrap()
+        );
+        assert!(app.input_text().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+        let data = app.space.root.clone();
+        drop(app);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn view_and_studio_aliases_suggest_supported_space_files() {
+        let mut app = test_app();
+        let root = app.space.root.clone();
+        let files = app.space.files_dir(&app.active_space.name);
+        std::fs::create_dir_all(files.join("sheets")).unwrap();
+        std::fs::write(files.join("sheets/Quarterly.xlsx"), []).unwrap();
+        std::fs::write(files.join("sheets/Quarterly.sheet.json"), []).unwrap();
+        std::fs::write(files.join("diagram with spaces.png"), []).unwrap();
+        std::fs::write(files.join("diagram with spaces.txt"), []).unwrap();
+
+        app.set_input("/viewer diag");
+        assert_eq!(app.command_paths.items, ["diagram with spaces.png"]);
+        handle_normal(&mut app, KeyCode::Tab.into()).unwrap();
+        assert_eq!(app.input_text(), "/viewer diagram with spaces.png");
+        app.set_input("/viewer https://example.com/image.png");
+        assert!(app.command_paths.items.is_empty());
+        app.set_input("/slides sheets/Qua");
+        assert_eq!(app.command_paths.items, ["sheets/Quarterly.sheet.json"]);
+        handle_normal(&mut app, KeyCode::Tab.into()).unwrap();
+        assert_eq!(app.input_text(), "/slides sheets/Quarterly.sheet.json");
+        app.set_input("/fleet ");
+        assert!(app.command_paths.items.is_empty());
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

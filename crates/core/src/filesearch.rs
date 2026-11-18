@@ -83,19 +83,39 @@ pub fn search(home: &Path, query: &str, max: usize, spotlight: bool) -> Vec<Foun
 /// once the rest starts with a dot.
 #[must_use]
 pub fn complete(input: &str, home: &Path) -> Vec<Found> {
-    let expanded = expand(input, home);
-    let Some(slash) = expanded.rfind('/') else {
+    if input != "~" && !input.contains('/') {
         return Vec::new();
-    };
-    let (dir, prefix) = (&expanded[..=slash], &expanded[slash + 1..]);
+    }
+    complete_in(input, Path::new("."), home, |_, _| true)
+}
+
+/// Complete one path under `base` (unless absolute or tilde-prefixed). Filter
+/// entries before applying the result cap so unrelated files cannot crowd out matches.
+#[must_use]
+pub fn complete_in(
+    input: &str,
+    base: &Path,
+    home: &Path,
+    include: impl Fn(&Path, bool) -> bool,
+) -> Vec<Found> {
+    let expanded = expand(input, home);
+    let (dir, prefix) = expanded
+        .rsplit_once('/')
+        .map_or(("", expanded.as_str()), |(dir, prefix)| {
+            (&expanded[..=dir.len()], prefix)
+        });
     let prefix_lower = prefix.to_lowercase();
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = std::fs::read_dir(if dir.is_empty() {
+        base.to_path_buf()
+    } else {
+        base.join(dir)
+    }) else {
         return Vec::new();
     };
     let mut found: Vec<Found> = entries
         .flatten()
         .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let name = entry.file_name().into_string().ok()?;
             if hidden(&name) && !prefix.starts_with('.') {
                 return None;
             }
@@ -103,10 +123,8 @@ pub fn complete(input: &str, home: &Path) -> Vec<Found> {
                 return None;
             }
             let path = entry.path();
-            Some(Found {
-                is_dir: path.is_dir(),
-                path,
-            })
+            let is_dir = path.is_dir();
+            include(&path, is_dir).then_some(Found { path, is_dir })
         })
         .take(COMPLETIONS_MAX)
         .collect();

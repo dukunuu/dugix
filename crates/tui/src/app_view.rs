@@ -18,6 +18,7 @@ use dugix_core::provider::BackendTag;
 
 use crate::filter_input::FilterInput;
 use crate::history_cache::HistoryCache;
+use crate::path_completion::PathMenu;
 use crate::selection::HistorySel;
 use crate::theme::{BackgroundMode, Theme};
 use dugix_core::remote_image::{Fetcher, Status as ImageStatus};
@@ -197,6 +198,8 @@ pub struct AppView {
     /// Sent-message offset, with zero referring to the newest message.
     pub recall: Option<usize>,
     pub recall_draft: String,
+    pub(crate) command_paths: PathMenu,
+    pub(crate) import_paths_menu: PathMenu,
     /// Autocomplete matches, selected row and byte offset of `@`.
     pub at_state: Option<(Vec<crate::composer::AtMatch>, usize, usize)>,
     /// Workspace root, listing time and paths for `@` completion.
@@ -438,6 +441,8 @@ impl AppView {
             at_state: None,
             project_files: None,
             shell_state: None,
+            command_paths: PathMenu::default(),
+            import_paths_menu: PathMenu::default(),
             shell_completion_rx: None,
             shell_recall: None,
             popup: Popup::None,

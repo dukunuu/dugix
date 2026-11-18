@@ -620,6 +620,10 @@ as warnings; the original masters, styles, headers and footers remain in exports
 ## Commands
 
 Type `/` in the composer for autocomplete. Aliases in parentheses.
+After `/agent `, `/view `, or `/studio `, the menu suggests paths that fit the command.
+Use ↑/↓ to select, Tab to insert (and descend into directories), and Enter to run.
+Esc hides the suggestions without clearing your input. The file-import path and
+`/job new` workspace fields also suggest paths.
 
 | Command | What it does |
 |---|---|
