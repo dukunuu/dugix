@@ -33,6 +33,164 @@ pub(super) fn render_to_string(
     out
 }
 
+#[tokio::test]
+async fn blocked_merge_shows_actionable_error_until_dismissed() {
+    use super::fleet;
+    use crossterm::event::KeyCode;
+    use dugix_core::{
+        app::Popup,
+        fleet::{Launch, State},
+    };
+    use std::time::Duration;
+
+    let mut app = test_app();
+    let repo = app.space.root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    };
+    let path = repo.join("calc.py");
+    std::fs::write(&path, "original\n").unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "calc.py"]);
+    git(&["commit", "-q", "-m", "init"]);
+    let id = app
+        .fleet
+        .spawn(
+            "",
+            Launch {
+                label: "sh".into(),
+                title: "change calc".into(),
+                argv: vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "echo agent > calc.py; echo done; read gone".into(),
+                ],
+                cwd: repo.clone(),
+                isolate: true,
+                auto: Vec::new(),
+            },
+        )
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !app.fleet.info(id).is_some_and(|agent| {
+            agent.state == State::Idle && agent.changes.is_some_and(|c| c.files == 1)
+        }) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    std::fs::write(&path, "my local edits\n").unwrap();
+
+    let draw = |app: &AppView| render_to_string(110, 30, |f| fleet::render(f, app));
+    let press = |app: &mut AppView, code: KeyCode| fleet::handle_key(app, code.into()).unwrap();
+    fleet::open(&mut app);
+    press(&mut app, KeyCode::Char('m'));
+    app.push_status("unrelated status");
+    let board = draw(&app);
+    assert!(
+        board.contains("Merge failed") && board.contains("calc.py"),
+        "{board}"
+    );
+    assert!(board.contains("commit or stash them"), "{board}");
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.popup, Popup::Fleet);
+    assert!(!draw(&app).contains("Merge failed"));
+
+    press(&mut app, KeyCode::Char('d'));
+    press(&mut app, KeyCode::Char('m'));
+    assert!(draw(&app).contains("Merge failed"));
+    press(&mut app, KeyCode::Enter);
+    assert!(draw(&app).contains("Review sh 1"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "my local edits\n");
+
+    app.popup = Popup::None;
+    app.run_command(&format!("fleet merge {id}")).unwrap();
+    assert_eq!(app.popup, Popup::Fleet);
+    assert!(draw(&app).contains("Merge failed"));
+    press(&mut app, KeyCode::Esc);
+    git(&["stash", "push", "--", "calc.py"]);
+    press(&mut app, KeyCode::Char('m'));
+    assert!(!draw(&app).contains("Merge failed"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "agent\n");
+    app.fleet.shutdown();
+    let root = app.space.root.clone();
+    drop(app);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn typed_import_path_suggests_files_and_tab_inserts_before_import() {
+    use crossterm::event::KeyCode;
+    use dugix_core::app::{FilesMode, FilesTab};
+    let mut app = test_app();
+    let root = app.space.root.clone();
+    let path = root.join("some notes.txt");
+    std::fs::write(&path, "notes").unwrap();
+    app.open_files_popup(FilesTab::Files);
+    app.start_files_add();
+    app.paste(&format!("{}/some", root.display()));
+    let rendered = render_to_string(100, 24, |frame| super::files::render(frame, &app));
+    assert!(rendered.contains("some notes.txt"));
+    super::files::handle_key(&mut app, KeyCode::Tab.into()).unwrap();
+    assert_eq!(app.files_edit, path.to_str().unwrap());
+    assert!(app.files_mode == FilesMode::Add);
+    super::files::handle_key(&mut app, KeyCode::Enter.into()).unwrap();
+    assert!(
+        app.caches
+            .files
+            .iter()
+            .any(|file| file.name == "some notes.txt")
+    );
+    drop(app);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn job_form_completes_only_the_workspace_field() {
+    use crossterm::event::KeyCode;
+    let mut app = test_app();
+    let root = app.space.root.clone();
+    let workspace = root.join("test workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::write(root.join("test file.txt"), "not a directory").unwrap();
+    let prefix = format!("{}/test", root.display());
+    app.run_command("job new").unwrap();
+
+    app.paste(&prefix);
+    super::jobs::handle_key(&mut app, KeyCode::Tab.into()).unwrap();
+    assert_eq!(app.jobs_popup.form.as_ref().unwrap().field, 1);
+    super::jobs::handle_key(&mut app, KeyCode::Enter.into()).unwrap();
+    app.paste(&prefix);
+    let rendered = render_to_string(100, 28, |frame| super::jobs::render(frame, &app));
+    assert!(rendered.contains("test workspace/"));
+    assert!(!rendered.contains("test file.txt"));
+    super::jobs::handle_key(&mut app, KeyCode::Tab.into()).unwrap();
+    let form = app.jobs_popup.form.as_ref().unwrap();
+    assert_eq!(form.values[2], format!("{}/", workspace.display()));
+    assert_eq!(form.field, 2);
+    super::jobs::handle_key(&mut app, KeyCode::Enter.into()).unwrap();
+    assert_eq!(app.jobs_popup.form.as_ref().unwrap().field, 3);
+    drop(app);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn jobs_popup_two_jobs_and_parked_run_snapshot() {
     use dugix_core::jobs::{Job, JobRun, JobSpec};

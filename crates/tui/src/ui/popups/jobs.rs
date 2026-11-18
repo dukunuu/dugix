@@ -9,9 +9,11 @@ use ratatui::text::Line;
 use ratatui::widgets::{ListItem, ListState, Paragraph};
 
 use crate::app_view::AppView;
+use crate::path_completion::{self, Action, Kind, PathMenu};
 
 use super::chrome::{self, PopupFrame, ctrl, hint, keys};
 
+const ROOT: usize = 2;
 const LABELS: [&str; 12] = [
     "name",
     "prompt",
@@ -42,6 +44,7 @@ pub struct JobForm {
     pub values: [String; 12],
     pub field: usize,
     pub error: String,
+    paths: PathMenu,
 }
 
 impl JobForm {
@@ -63,6 +66,20 @@ impl JobForm {
             ],
             field: 0,
             error: String::new(),
+            paths: PathMenu::default(),
+        }
+    }
+
+    fn refresh_paths(&mut self) {
+        if self.field == ROOT {
+            self.paths.refresh(
+                Kind::Directory,
+                &self.values[ROOT],
+                &path_completion::cwd(),
+                None,
+            );
+        } else {
+            self.paths.reset();
         }
     }
 
@@ -249,7 +266,14 @@ fn render_form(frame: &mut Frame, app: &AppView, area: Rect, form: &JobForm) {
             title: "New job",
             count: "",
             hints: &[
-                hint(keys::TAB, "field"),
+                hint(
+                    keys::TAB,
+                    if form.paths.items.is_empty() {
+                        "field"
+                    } else {
+                        "insert path"
+                    },
+                ),
                 hint(keys::ENTER, "next"),
                 hint(ctrl('s'), "save"),
                 hint(keys::ESC, "cancel"),
@@ -268,6 +292,7 @@ fn render_form(frame: &mut Frame, app: &AppView, area: Rect, form: &JobForm) {
         true,
         &app.theme,
     );
+    let inner = crate::ui::input::render_path_rows(frame, app, inner, &form.paths);
     let dim = Style::default().fg(app.theme.fg_dim);
     let mut lines: Vec<Line<'_>> = LABELS
         .iter()
@@ -457,8 +482,24 @@ fn logs_key(app: &mut AppView, key: KeyEvent) {
     }
 }
 
+pub(crate) fn paste_form(app: &mut AppView, text: &str) {
+    if let Some(form) = &mut app.jobs_popup.form {
+        form.values[form.field].push_str(text);
+        form.refresh_paths();
+    }
+}
+
 fn form_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
     let form = app.jobs_popup.form.as_mut().expect("job form");
+    match form.paths.key(key) {
+        Action::Insert(path) => {
+            form.values[ROOT] = path;
+            form.refresh_paths();
+            return Ok(());
+        }
+        Action::Handled => return Ok(()),
+        Action::None => {}
+    }
     let save = key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL)
         || key.code == KeyCode::Enter && form.field == LABELS.len() - 1;
     if save {
@@ -475,6 +516,7 @@ fn form_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
     match key.code {
         KeyCode::Esc => {
             app.jobs_popup.form = None;
+            return Ok(());
         }
         KeyCode::Tab | KeyCode::Down | KeyCode::Enter => {
             form.field = (form.field + 1) % LABELS.len();
@@ -490,6 +532,7 @@ fn form_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
         }
         _ => {}
     }
+    form.refresh_paths();
     Ok(())
 }
 

@@ -13,6 +13,7 @@ mod history_cache;
 mod image_viewer;
 mod image_viewer_actions;
 mod interactive;
+mod path_completion;
 mod pictures;
 mod resize;
 mod selection;

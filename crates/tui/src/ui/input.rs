@@ -248,6 +248,17 @@ pub(super) fn render_command_popup(f: &mut Frame, app: &AppView, input_area: Rec
         );
         return;
     }
+    if !app.command_paths.items.is_empty() {
+        floating_menu(
+            f,
+            app,
+            input_area,
+            ("paths", "↑↓ select · Tab insert · Esc hide"),
+            path_items(&app.command_paths, input_area.width.min(MENU_W)),
+            app.command_paths.selected,
+        );
+        return;
+    }
     let matches = app.command_matches();
     if matches.is_empty() {
         return;
@@ -284,6 +295,45 @@ pub(super) fn render_command_popup(f: &mut Frame, app: &AppView, input_area: Rec
         items,
         app.command_selected(),
     );
+}
+
+fn path_items(menu: &crate::path_completion::PathMenu, width: u16) -> Vec<ListItem<'static>> {
+    menu.items
+        .iter()
+        .map(|path| {
+            ListItem::new(popups::chrome::truncate_middle(
+                path,
+                usize::from(width.saturating_sub(5)),
+            ))
+        })
+        .collect()
+}
+
+/// Show suggestions below a path field, leaving the rest of its form visible.
+pub(super) fn render_path_rows(
+    frame: &mut Frame,
+    app: &AppView,
+    area: Rect,
+    menu: &crate::path_completion::PathMenu,
+) -> Rect {
+    let height = area
+        .height
+        .min(5)
+        .min(u16::try_from(menu.items.len()).unwrap_or(u16::MAX));
+    if height == 0 {
+        return area;
+    }
+    let mut state = ListState::default().with_selected(Some(menu.selected));
+    frame.render_stateful_widget(
+        popups::chrome::standard_list(path_items(menu, area.width), &app.theme),
+        Rect { height, ..area },
+        &mut state,
+    );
+    Rect {
+        y: area.y + height,
+        height: area.height - height,
+        ..area
+    }
 }
 
 /// Widest a floating composer menu gets.

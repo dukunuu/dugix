@@ -279,8 +279,13 @@ impl AppView {
         }
         let files = self.files_dir();
         let path = match (deck, &self.studio.last_deck) {
-            (Some(deck), _) if Path::new(deck).is_absolute() => PathBuf::from(deck),
-            (Some(deck), _) => files.join(deck),
+            (Some(deck), _) => {
+                let deck = std::env::home_dir().map_or_else(
+                    || deck.to_owned(),
+                    |home| dugix_core::filesearch::expand(deck, &home),
+                );
+                files.join(deck)
+            }
             (None, Some(last)) => last.clone(),
             (None, None) => {
                 crate::ui::popups::library::open(self);

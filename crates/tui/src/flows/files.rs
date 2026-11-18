@@ -172,6 +172,17 @@ impl AppView {
     pub fn start_files_add(&mut self) {
         self.files_edit.clear();
         self.files_mode = FilesMode::Add;
+        self.import_paths_menu.reset();
+        self.refresh_import_paths();
+    }
+
+    pub(crate) fn refresh_import_paths(&mut self) {
+        self.import_paths_menu.refresh(
+            crate::path_completion::Kind::File,
+            self.files_edit.trim_start(),
+            &crate::path_completion::cwd(),
+            None,
+        );
     }
 
     pub fn confirm_files_add(&mut self) {
@@ -180,7 +191,7 @@ impl AppView {
         if raw.is_empty() {
             return;
         }
-        let path = std::path::PathBuf::from(&raw);
+        let path = std::path::PathBuf::from(filesearch::expand(&raw, &self.picker_home));
         if !path.is_file() {
             self.push_status(format!("not a file: {raw}"));
             return;
