@@ -517,19 +517,7 @@ fn push_workspace_call(
         );
     }
     let mut header = Line::from(head);
-    if header.width() + 2 <= width {
-        header
-            .spans
-            .push(Span::raw(" ".repeat(width - header.width() - 1)));
-        header.spans.push(Span::styled(
-            if expanded {
-                glyph::EXPANDED
-            } else {
-                glyph::SELECTED
-            },
-            dim,
-        ));
-    }
+    push_chevron(&mut header, expanded, width, dim);
     out.push(header);
     if expanded {
         return;
@@ -551,13 +539,8 @@ fn push_workspace_call(
             },
         )
     } else if let Some(output) = &view.output {
-        let rows: Vec<_> = output
-            .split('\n')
-            .flat_map(|line| super::diff::escaped_rows(line, body_width, dim, dim))
-            .collect();
         if view.verb == "$" && failed {
-            let skip = rows.len().saturating_sub(5);
-            rows.into_iter().skip(skip).collect()
+            failed_tail(output, body_width, dim)
         } else {
             Vec::new()
         }
@@ -570,6 +553,111 @@ fn push_workspace_call(
         row.spans.insert(0, Span::raw("   "));
         out.push(row);
     }
+}
+
+/// Right-aligns the fold marker on a card header when it fits.
+fn push_chevron(header: &mut Line<'static>, expanded: bool, width: usize, dim: Style) {
+    if header.width() + 2 <= width {
+        header
+            .spans
+            .push(Span::raw(" ".repeat(width - header.width() - 1)));
+        header.spans.push(Span::styled(
+            if expanded {
+                glyph::EXPANDED
+            } else {
+                glyph::SELECTED
+            },
+            dim,
+        ));
+    }
+}
+
+/// The last few output rows a collapsed failed command keeps visible.
+fn failed_tail(output: &str, width: usize, dim: Style) -> Vec<Line<'static>> {
+    let rows: Vec<_> = output
+        .trim_end_matches('\n')
+        .split('\n')
+        .flat_map(|line| super::diff::escaped_rows(line, width, dim, dim))
+        .collect();
+    let skip = rows.len().saturating_sub(5);
+    rows.into_iter().skip(skip).collect()
+}
+
+/// A command the user ran with `!`, folded like the agent's `$` cards: the
+/// header and outcome, the output tail on failure, and the full output when
+/// expanded.
+pub(in crate::ui) fn push_user_command(
+    out: &mut Vec<Line<'static>>,
+    content: &str,
+    expanded: bool,
+    width: usize,
+    theme: &crate::theme::Theme,
+) {
+    let row: serde_json::Value = serde_json::from_str(content).unwrap_or_default();
+    let cmd = row["cmd"].as_str().unwrap_or_default();
+    let output = row["output"].as_str().unwrap_or_default();
+    let interactive = row["interactive"].as_bool() == Some(true);
+    let failed = row["exit"].as_i64() != Some(0);
+    let dim = Style::default().fg(theme.fg_dim);
+    let you = Style::default().fg(theme.accent);
+    let mut head = vec![Span::styled(format!("{} ", glyph::YOU), you)];
+    let mut append = |text: &str, style: Style| {
+        for line in super::diff::escaped_rows(text, usize::MAX, style, dim) {
+            head.extend(line.spans);
+        }
+    };
+    append(&format!("$ {cmd}"), you);
+    append(
+        &format!(
+            "{}{}",
+            style::SEP,
+            dugix_core::app::user_command_outcome(&row)
+        ),
+        if failed {
+            Style::default().fg(theme.error)
+        } else {
+            dim
+        },
+    );
+    let mut header = Line::from(head);
+    if interactive {
+        out.push(header);
+        for line in wrap_plain(output, width.saturating_sub(2)) {
+            out.push(style::event_body(&line, dim));
+        }
+        out.push(Line::default());
+        return;
+    }
+    push_chevron(&mut header, expanded, width, dim);
+    out.push(header);
+    if expanded {
+        let body_width = width.saturating_sub(2).max(1);
+        let mut body = command_rows(
+            &format!("$ {cmd}"),
+            row["cwd"].as_str(),
+            output,
+            body_width,
+            theme,
+        )
+        .into_iter()
+        .flat_map(|row| super::diff::styled_rows(&row, body_width, dim))
+        .collect();
+        cap_tool_body(&mut body, body_width, theme);
+        let rail = Span::styled(
+            format!("{} ", glyph::RAIL),
+            Style::default().fg(if failed { theme.error } else { theme.accent }),
+        );
+        for mut row in body {
+            row.spans.insert(0, rail.clone());
+            out.push(row);
+        }
+    } else if failed && !output.trim().is_empty() {
+        for mut row in failed_tail(output, width.saturating_sub(3), dim) {
+            row.spans.insert(0, Span::raw("   "));
+            out.push(row);
+        }
+    }
+    out.push(Line::default());
 }
 
 fn call_glyph(view: &dugix_core::app::ToolView, failed: bool) -> &'static str {
@@ -815,18 +903,30 @@ fn command_body(
     width: usize,
     theme: &crate::theme::Theme,
 ) -> Vec<Line<'static>> {
-    let dim = Style::default().fg(theme.fg_dim);
     let command = args["cmd"].as_str().map_or_else(
         || format!("{} {}", view.verb, view.target),
         |cmd| format!("$ {cmd}"),
     );
+    let output = view.output.as_deref().unwrap_or(result);
+    command_rows(&command, args["cwd"].as_str(), output, width, theme)
+}
+
+/// The command, its directory, and every output line under an `output` rule.
+fn command_rows(
+    command: &str,
+    cwd: Option<&str>,
+    output: &str,
+    width: usize,
+    theme: &crate::theme::Theme,
+) -> Vec<Line<'static>> {
+    let dim = Style::default().fg(theme.fg_dim);
     let mut rows = super::diff::escaped_rows(
-        &command,
+        command,
         width,
         Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
         dim,
     );
-    if let Some(cwd) = args["cwd"].as_str() {
+    if let Some(cwd) = cwd {
         let dir = super::diff::escaped_rows(&format!("in {cwd}"), width, dim, dim);
         let last = rows.last_mut().expect("command has a row");
         if dir.len() == 1 && last.width() + dir[0].width() < width {
@@ -837,11 +937,7 @@ fn command_body(
             rows.extend(dir);
         }
     }
-    let output = view
-        .output
-        .as_deref()
-        .unwrap_or(result)
-        .trim_end_matches('\n');
+    let output = output.trim_end_matches('\n');
     let count = if output.is_empty() {
         0
     } else {

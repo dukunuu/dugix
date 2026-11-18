@@ -12,7 +12,8 @@
 mod tools;
 
 pub(super) use tools::{
-    BatchRows, CardEnv, push_round_preamble, push_tool_call_with_rows, tool_markdown,
+    BatchRows, CardEnv, push_round_preamble, push_tool_call_with_rows, push_user_command,
+    tool_markdown,
 };
 
 #[cfg(test)]
@@ -254,42 +255,6 @@ pub(super) fn push_mode(
     };
     let label = super::popups::chrome::truncate(&label, width.saturating_sub(4));
     out.push(style::event_head(glyph::TOOL, dim, label, dim));
-    out.push(Line::from(""));
-}
-
-/// A command the user ran with `!`: the command, how it ended, and the head of
-/// its output.
-pub(super) fn push_user_command(
-    out: &mut Vec<Line<'static>>,
-    content: &str,
-    width: usize,
-    theme: &crate::theme::Theme,
-) {
-    const MAX_OUTPUT_LINES: usize = 12;
-    let row: serde_json::Value = serde_json::from_str(content).unwrap_or_default();
-    let cmd = row["cmd"].as_str().unwrap_or_default();
-    let outcome = dugix_core::app::user_command_outcome(&row);
-    let you = Style::default().fg(theme.accent);
-    out.push(style::event_head(
-        glyph::YOU,
-        you,
-        format!("$ {cmd}{}{outcome}", style::SEP),
-        you,
-    ));
-    let output = row["output"].as_str().unwrap_or_default().trim_end();
-    if !output.is_empty() {
-        let meta = Style::default().fg(theme.fg_dim);
-        let lines = wrap_plain(output, width.saturating_sub(2));
-        for line in lines.iter().take(MAX_OUTPUT_LINES) {
-            out.push(style::event_body(line, meta));
-        }
-        if lines.len() > MAX_OUTPUT_LINES {
-            out.push(style::event_body(
-                &format!("… {} more lines", lines.len() - MAX_OUTPUT_LINES),
-                meta,
-            ));
-        }
-    }
     out.push(Line::from(""));
 }
 

@@ -525,7 +525,16 @@ fn sync_cache(app: &mut AppView, width: usize) {
         } else if m.role == "recall" {
             push_recall(&mut c.lines, &m.content, width, &theme);
         } else if m.role == "user_command" {
-            push_user_command(&mut c.lines, &m.content, width, &theme);
+            push_user_command(
+                &mut c.lines,
+                &m.content,
+                app.tool_open
+                    .get(&i)
+                    .copied()
+                    .unwrap_or(app.show_tool_detail),
+                width,
+                &theme,
+            );
         } else if m.role == "compaction" {
             push_compaction(&mut c.lines, &m.content, width, &theme);
         } else if m.role == "research_stage" {
@@ -595,7 +604,8 @@ fn sync_cache(app: &mut AppView, width: usize) {
     app.history_cache = cache;
 }
 
-/// Toggle only the tool card owning a rendered line, including its preamble.
+/// Toggle only the tool or `!` command card owning a rendered line, including
+/// its preamble.
 pub(crate) fn toggle_tool_at_line(app: &mut AppView, line: usize) {
     let Some(owner) = app.sel.owner_at(line) else {
         return;
@@ -603,7 +613,7 @@ pub(crate) fn toggle_tool_at_line(app: &mut AppView, line: usize) {
     if app
         .messages
         .get(owner)
-        .is_none_or(|m| m.role != "tool_call")
+        .is_none_or(|m| m.role != "tool_call" && m.role != "user_command")
     {
         return;
     }
@@ -1013,31 +1023,84 @@ mod tests {
         assert!(!text.contains("SECRET BODY"), "{text}");
     }
 
-    #[test]
-    fn user_command_card_shows_the_command_exit_code_and_at_most_twelve_lines() {
-        let mut a = test_app();
-        let output: String = (1..=20).map(|n| format!("line {n}\n")).collect();
-        let content = serde_json::json!({
-            "cmd": "cargo test",
-            "cwd": "/w",
-            "exit": 101,
-            "output": output,
-            "interactive": false,
-        })
-        .to_string();
-        a.messages.push(msg("user_command", &content));
-        sync_cache(&mut a, 80);
-        let text = a
-            .history_cache
+    fn user_command_text(a: &mut AppView) -> String {
+        sync_cache(a, 80);
+        a.history_cache
             .lines
             .iter()
             .map(line_text)
             .collect::<Vec<_>>()
-            .join("\n");
+            .join("\n")
+    }
+
+    fn user_command_row(exit: i64, output: &str) -> String {
+        serde_json::json!({
+            "cmd": "cargo test",
+            "cwd": "/w",
+            "exit": exit,
+            "output": output,
+            "interactive": false,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn user_command_card_folds_like_an_agent_command() {
+        let mut a = test_app();
+        let output: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+        a.messages
+            .push(msg("user_command", &user_command_row(101, &output)));
+        let text = user_command_text(&mut a);
         assert!(text.contains("❯ $ cargo test · exit 101"), "{text}");
-        assert!(text.contains("  line 12\n"), "{text}");
-        assert!(!text.contains("line 13"), "{text}");
-        assert!(text.contains("… 8 more lines"), "{text}");
+        assert!(text.contains('▸'), "{text}");
+        assert!(text.contains("   line 16\n"), "{text}");
+        assert!(text.contains("   line 20\n"), "{text}");
+        assert!(!text.contains("line 15"), "{text}");
+
+        a.tool_open.insert(0, true);
+        a.tool_open_gen += 1;
+        let text = user_command_text(&mut a);
+        assert!(text.contains('▾'), "{text}");
+        assert!(text.contains("output · 20 lines"), "{text}");
+        assert!(text.contains("in /w"), "{text}");
+        for n in 1..=20 {
+            assert!(text.contains(&format!("▎ line {n}\n")), "line {n}: {text}");
+        }
+    }
+
+    #[test]
+    fn successful_user_command_collapses_to_its_header() {
+        let mut a = test_app();
+        a.messages
+            .push(msg("user_command", &user_command_row(0, "hello\n")));
+        let text = user_command_text(&mut a);
+        assert!(text.contains("❯ $ cargo test · exit 0"), "{text}");
+        assert!(!text.contains("hello"), "{text}");
+        a.show_tool_detail = true;
+        assert!(user_command_text(&mut a).contains("▎ hello"));
+    }
+
+    #[test]
+    fn clicking_a_user_command_card_toggles_it() {
+        let mut a = test_app();
+        a.messages
+            .push(msg("user_command", &user_command_row(0, "hello\n")));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| render_history(frame, &mut a, frame.area()))
+            .unwrap();
+        let header = a
+            .history_cache
+            .plain
+            .iter()
+            .position(|line| line.contains("$ cargo test"))
+            .unwrap();
+        toggle_tool_at_line(&mut a, header);
+        assert_eq!(a.tool_open.get(&0), Some(&true));
+        assert!(user_command_text(&mut a).contains("▎ hello"));
+        toggle_tool_at_line(&mut a, header);
+        assert_eq!(a.tool_open.get(&0), Some(&false));
     }
 
     #[test]
