@@ -769,7 +769,8 @@ fn handle_normal(app: &mut AppView, key: KeyEvent) -> Result<()> {
         }
         KeyCode::Up if ctrl && app.research.rx.is_some() => app.open_research_live(),
         KeyCode::Up if ctrl && ui::popups::subagents::has_live(app) => {
-            ui::popups::fleet::open(app);
+            use ui::popups::fleet::{self, Section};
+            fleet::open(app, Section::Runs);
         }
         KeyCode::Up if key.modifiers.contains(KeyModifiers::ALT) => app.recall_prev(),
         KeyCode::Down if key.modifiers.contains(KeyModifiers::ALT) => app.recall_next(),
@@ -1118,6 +1119,52 @@ mod tests {
             Some("k"),
             Space { root },
         ))
+    }
+
+    #[test]
+    fn escape_closes_fleet_board_and_grid_even_after_viewing_a_run() {
+        use crate::ui::popups::fleet::Section;
+
+        let mut app = test_app();
+        for run_open in [None, Some("a run".to_owned())] {
+            for grid in [false, true] {
+                app.popup = Popup::Agents;
+                app.fleet_view.section = Section::Runs;
+                app.fleet_view.run_open.clone_from(&run_open);
+                app.fleet_view.grid = grid;
+
+                handle_key(&mut app, KeyCode::Tab.into()).unwrap();
+                assert!(app.fleet_view.section == Section::Fleet);
+                handle_key(&mut app, KeyCode::Esc.into()).unwrap();
+                assert!(app.popup == Popup::None, "grid: {grid}, run: {run_open:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn agents_command_opens_runs_after_using_fleet() {
+        use crate::ui::popups::fleet::Section;
+
+        let mut app = test_app();
+        let fleet = app.parse_command("fleet").unwrap();
+        app.execute(fleet).unwrap();
+        assert!(app.fleet_view.section == Section::Fleet);
+        handle_key(&mut app, KeyCode::Esc.into()).unwrap();
+        assert!(app.popup == Popup::None);
+
+        let agents = app.parse_command("agents").unwrap();
+        app.execute(agents).unwrap();
+        assert!(app.popup == Popup::Agents);
+        assert!(app.fleet_view.section == Section::Runs);
+        assert!(app.fleet_view.launcher.is_none());
+
+        for grid in [false, true] {
+            app.fleet_view.grid = grid;
+            handle_key(&mut app, KeyCode::Tab.into()).unwrap();
+            assert!(app.fleet_view.section == Section::Fleet);
+            handle_key(&mut app, KeyCode::Tab.into()).unwrap();
+            assert!(app.fleet_view.section == Section::Runs);
+        }
     }
 
     fn ctrl(c: char) -> KeyEvent {

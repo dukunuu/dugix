@@ -228,11 +228,13 @@ fn expanded_interactive_panel_uses_the_shared_name_and_footer() {
 #[test]
 fn research_tab_opens_the_agent_transcripts() {
     let mut app = test_app();
+    app.fleet_view.section = super::fleet::Section::Fleet;
     app.popup = Popup::ResearchLive;
     let screen = render_to_string(110, 30, |frame| super::research_live::render(frame, &app));
     assert!(screen.contains("Tab agents"), "{screen}");
     super::research_live::handle_key(&mut app, KeyCode::Tab.into());
     assert_eq!(app.popup, Popup::Agents);
+    assert!(app.fleet_view.section == super::fleet::Section::Runs);
     assert!(app.research.live_input.is_empty(), "Tab is not steer text");
     std::fs::remove_dir_all(&app.space.root).unwrap();
 }

@@ -133,7 +133,7 @@ pub fn handle_key(app: &mut AppView, key: KeyEvent) {
         }
         KeyCode::Esc => app.popup = dugix_core::app::Popup::None,
         // Each stage is a sub-agent run; Tab opens their transcripts.
-        KeyCode::Tab => super::fleet::open(app),
+        KeyCode::Tab => super::fleet::open(app, super::fleet::Section::Runs),
         KeyCode::Enter => {
             let text = app.research.live_input.trim().to_string();
             app.research.live_input.clear();

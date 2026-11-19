@@ -131,7 +131,7 @@ fn subagents_frame_keeps_counts_above_and_keys_below() {
     let mut app = test_app();
     app.settings.hide_hints = false;
     add_subagent(&mut app);
-    fleet::open(&mut app);
+    fleet::open(&mut app, fleet::Section::Runs);
     let screen = render_to_string(110, 30, |f| fleet::render(f, &app));
     assert_frame(&screen, "Agents · runs", "1 run · $0.0123 total");
     cleanup(app);
@@ -317,11 +317,35 @@ async fn processes_k_moves_up_and_control_d_confirms_or_cancels_a_kill() {
 }
 
 #[test]
+fn agents_and_fleet_share_a_popup_frame() {
+    let mut app = test_app();
+    let draw = |app: &AppView, title: &str| {
+        let screen = render_to_string(110, 30, |f| fleet::render(f, app));
+        assert!(screen.contains(title), "{screen}");
+        app.popup_hit.get().unwrap()
+    };
+
+    let mut previous = None;
+    for sizes in ["", "fleet:72x62"] {
+        app.core.set_setting("popup_sizes", sizes).unwrap();
+        fleet::open(&mut app, fleet::Section::Runs);
+        let agents = draw(&app, " Agents · runs ");
+        fleet::handle_key(&mut app, KeyCode::Tab.into()).unwrap();
+        assert_eq!(draw(&app, " Fleet "), agents);
+        fleet::open(&mut app, fleet::Section::Fleet);
+        assert_eq!(draw(&app, " New agent "), agents);
+        assert_ne!(previous, Some(agents.rect), "the saved resize should apply");
+        previous = Some(agents.rect);
+    }
+    cleanup(app);
+}
+
+#[test]
 fn subagents_q_does_not_close_list_or_transcript() {
     let mut app = test_app();
     app.settings.hide_hints = false;
     add_subagent(&mut app);
-    fleet::open(&mut app);
+    fleet::open(&mut app, fleet::Section::Runs);
     fleet::handle_key(&mut app, KeyCode::Char('q').into());
     assert_eq!(app.popup, Popup::Agents);
     fleet::handle_key(&mut app, KeyCode::Enter.into());
@@ -333,7 +357,7 @@ fn subagents_q_does_not_close_list_or_transcript() {
     assert!(top.contains(" Sub-agent #1 "), "{screen}");
     assert!(top.contains(" read-only · 321 tokens · 4s "), "{screen}");
     assert!(
-        screen.contains("↑↓ scroll · t tools · r reasoning · ←→ runs · Esc back"),
+        screen.contains("↑↓ scroll · t tools · r reasoning · ←→ runs · Tab fleet · Esc back"),
         "{screen}"
     );
     fleet::handle_key(&mut app, KeyCode::Down.into());
@@ -354,7 +378,7 @@ fn subagents_q_does_not_close_list_or_transcript() {
 #[test]
 fn subagents_without_a_conversation_show_the_empty_state() {
     let mut app = test_app();
-    fleet::open(&mut app);
+    fleet::open(&mut app, fleet::Section::Runs);
     assert_eq!(app.popup, Popup::Agents);
     let screen = render_to_string(110, 30, |f| fleet::render(f, &app));
     assert!(screen.contains("No conversation open."), "{screen}");

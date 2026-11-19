@@ -23,7 +23,7 @@ mod merge_error;
 mod panes;
 mod review;
 
-/// The board: the list, and the picked agent's screen beside it.
+/// The shared frame for Agents and the Fleet board, including its launcher.
 const BOARD: (u16, u16) = (92, 86);
 /// An attached agent is its own app and, like the grid, gets the window.
 const TERMINAL: (u16, u16) = (100, 100);
@@ -170,14 +170,8 @@ impl Launcher {
     }
 }
 
-/// Open the agents board: runs by default, the fleet when it has sessions,
-/// and with neither, straight on the new-agent form.
-pub fn open(app: &mut AppView) {
-    let section = if app.fleet.list(None).is_empty() {
-        app.fleet_view.section
-    } else {
-        Section::Fleet
-    };
+/// Open the requested section. An empty Fleet opens on the new-agent form.
+pub fn open(app: &mut AppView, section: Section) {
     let mut view = FleetPopup {
         section,
         selected: app.fleet_view.selected,
@@ -208,8 +202,7 @@ pub fn open(app: &mut AppView) {
 /// is; anything but a stop shows the board.
 pub fn run(app: &mut AppView, action: FleetAction) -> Result<()> {
     if matches!(action, FleetAction::Merge { .. } | FleetAction::Open) {
-        app.fleet_view.section = Section::Fleet;
-        open(app);
+        open(app, Section::Fleet);
         if let FleetAction::Merge { id } = action {
             merge(app, id);
         }
@@ -225,15 +218,14 @@ pub fn run(app: &mut AppView, action: FleetAction) -> Result<()> {
         attach_newest(app);
     } else if !stopped {
         // The board opens on the fleet section for any fleet shortcut.
-        app.fleet_view.section = Section::Fleet;
-        open(app);
+        open(app, Section::Fleet);
     }
     Ok(())
 }
 
 /// Open the newest agent's terminal: what starting one leads to.
 pub fn attach_newest(app: &mut AppView) {
-    open(app);
+    open(app, Section::Fleet);
     app.fleet_view.launcher = None;
     app.fleet_view.attached = app.fleet.list(None).last().map(|agent| agent.id);
 }
@@ -408,6 +400,10 @@ fn list_rows(
         .collect()
 }
 
+fn board_area(f: &Frame, app: &AppView) -> Rect {
+    chrome::popup_area(app, f.area(), "fleet", BOARD)
+}
+
 pub fn render(f: &mut Frame, app: &AppView) {
     if app.fleet_view.section == Section::Runs {
         return render_runs(f, app);
@@ -449,7 +445,7 @@ fn merge(app: &mut AppView, id: u64) -> bool {
 }
 
 fn render_launcher(f: &mut Frame, app: &AppView, launcher: &Launcher) {
-    let area = chrome::popup_area(app, f.area(), "fleet-new", chrome::WIDE);
+    let area = board_area(f, app);
     let hints = [
         hint(keys::SIDE, "agent"),
         hint(keys::MOVE, "field"),
@@ -578,6 +574,7 @@ fn board_chrome(app: &AppView, rows: &[AgentInfo]) -> Chrome {
         )
     } else {
         let mut hints = vec![
+            hint(keys::TAB, "agents"),
             hint(
                 if view.grid {
                     "←↑↓→"
@@ -596,10 +593,12 @@ fn board_chrome(app: &AppView, rows: &[AgentInfo]) -> Chrome {
             hint(keys::ESC, "close"),
         ];
         if tabs(app).is_some() {
-            hints.insert(2, hint(keys::TAB, "project"));
+            hints.insert(1, hint("[ / ]", "project"));
         }
         if rows.is_empty() {
-            hints.retain(|hint| matches!(hint.verb.as_ref(), "new" | "close" | "project"));
+            hints.retain(|hint| {
+                matches!(hint.verb.as_ref(), "agents" | "new" | "close" | "project")
+            });
         }
         ("Fleet", hints)
     };
@@ -647,7 +646,7 @@ fn runs_newest_first(app: &AppView) -> Vec<dugix_core::app::SubagentRun> {
 /// The built-in runs section of the agents board, same chrome and keys as the
 /// old `/agents` popup.
 fn render_runs(f: &mut Frame, app: &AppView) {
-    let area = chrome::popup_area(app, f.area(), "agents", chrome::WIDE);
+    let area = board_area(f, app);
     let view = &app.fleet_view;
     let runs = runs_newest_first(app);
     let open = view
@@ -676,6 +675,7 @@ fn render_runs(f: &mut Frame, app: &AppView) {
                     hint("t", "tools"),
                     hint("r", "reasoning"),
                     hint(keys::SIDE, "runs"),
+                    hint(keys::TAB, "fleet"),
                     hint(keys::ESC, "back"),
                 ],
                 tone: chrome::Tone::Normal,
@@ -766,7 +766,7 @@ fn run_view(app: &AppView) -> super::subagents::TranscriptView {
 }
 
 fn render_board(f: &mut Frame, app: &AppView) {
-    let area = chrome::popup_area(app, f.area(), "fleet", BOARD);
+    let area = board_area(f, app);
     let rows = rows(app);
     let board = board_chrome(app, &rows);
     let inner = chrome::render_popup(
@@ -974,10 +974,11 @@ fn draw_screen(f: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) -> Opt
 
 /// The mouse over the fleet; `false` leaves it to the list.
 pub fn mouse(app: &mut AppView, m: crossterm::event::MouseEvent) -> bool {
-    app.fleet_view.merge_error.is_some()
-        || (app.fleet_view.launcher.is_none()
-            && app.fleet_view.review.is_none()
-            && panes::mouse(app, m))
+    app.fleet_view.section == Section::Fleet
+        && (app.fleet_view.merge_error.is_some()
+            || (app.fleet_view.launcher.is_none()
+                && app.fleet_view.review.is_none()
+                && panes::mouse(app, m)))
 }
 
 /// Whether keys and pastes belong to an attached, running agent.
@@ -1062,12 +1063,12 @@ pub fn encode_key(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
 
 #[allow(clippy::too_many_lines)] // dispatch: one arm per key, same as the board always was
 pub fn handle_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
-    if app.fleet_view.run_open.is_some() {
-        runs_transcript_key(app, key);
-        return Ok(());
-    }
     if app.fleet_view.section == Section::Runs {
-        runs_key(app, key);
+        if app.fleet_view.run_open.is_some() {
+            runs_transcript_key(app, key);
+        } else {
+            runs_key(app, key);
+        }
         return Ok(());
     }
     if let Some(error) = &mut app.fleet_view.merge_error {
@@ -1110,15 +1111,11 @@ pub fn handle_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
         return Ok(());
     }
     match key.code {
-        KeyCode::Tab => {
-            if tabs(app).is_some() {
-                cycle_tab(app, true);
-            } else {
-                app.fleet_view.section = app.fleet_view.section.next();
-            }
-        }
+        KeyCode::Esc => app.popup = Popup::None,
+        KeyCode::Tab | KeyCode::BackTab => app.fleet_view.section = Section::Runs,
         KeyCode::Char('v') => app.fleet_view.grid = !app.fleet_view.grid,
-        KeyCode::BackTab => cycle_tab(app, false),
+        KeyCode::Char('[') if key.modifiers.is_empty() => cycle_tab(app, false),
+        KeyCode::Char(']') if key.modifiers.is_empty() => cycle_tab(app, true),
         KeyCode::PageUp | KeyCode::PageDown => {
             if let Some(agent) = &chosen {
                 let step = SCROLL_STEP.cast_signed();
@@ -1438,8 +1435,7 @@ mod tests {
                 action: FleetAction::Open
             }
         );
-        app.fleet_view.section = Section::Fleet;
-        open(&mut app);
+        open(&mut app, Section::Fleet);
         let form = screen(&app, 110, 30);
         assert!(
             form.contains("New agent") && form.contains("opencode"),
@@ -1500,7 +1496,7 @@ mod tests {
         app.fleet
             .spawn("", script("write the docs", "echo drafting; read a"))
             .unwrap();
-        open(&mut app);
+        open(&mut app, Section::Fleet);
         assert!(app.fleet_view.launcher.is_none(), "agents exist: the board");
         handle_key(&mut app, key(KeyCode::Char('n'))).unwrap();
         assert!(screen(&app, 110, 30).contains("New agent"));
@@ -1599,7 +1595,7 @@ mod tests {
         let mut review = script("review the diff", "echo review-ready; read a");
         review.role = Some("reviewer".into());
         let review = app.fleet.spawn("", review).unwrap();
-        open(&mut app);
+        open(&mut app, Section::Fleet);
         until(&app, "both agents to draw", |app| {
             let board = screen(app, 160, 40);
             board.contains("review-ready")
@@ -1686,17 +1682,27 @@ mod tests {
             launch.cwd.clone_from(home);
             app.fleet.spawn("", launch).unwrap();
         }
-        open(&mut app);
+        open(&mut app, Section::Fleet);
+        handle_key(&mut app, key(KeyCode::Tab)).unwrap();
+        assert!(
+            screen(&app, 160, 40).contains("Agents · runs"),
+            "Tab should switch views even when Fleet has project tabs"
+        );
+        handle_key(&mut app, key(KeyCode::Tab)).unwrap();
+        assert!(app.fleet_view.section == Section::Fleet);
         let board = screen(&app, 160, 40);
         assert!(
             board.contains("all 3") && board.contains("web 1") && board.contains("api 2"),
             "{board}"
         );
-        assert!(board.contains("Tab project"), "{board}");
+        assert!(
+            board.contains("Tab agents") && board.contains("[ / ] project"),
+            "{board}"
+        );
         assert_eq!(rows(&app).len(), 3);
 
-        // Tab opens the first project, then the next, then wraps to all.
-        handle_key(&mut app, key(KeyCode::Tab)).unwrap();
+        // The bracket keys change projects without leaving Fleet.
+        handle_key(&mut app, key(KeyCode::Char(']'))).unwrap();
         assert_eq!(app.fleet_view.tab.as_deref(), Some(web.as_path()));
         let titles = |app: &AppView| {
             rows(app)
@@ -1705,9 +1711,17 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(titles(&app), ["style the page"]);
-        handle_key(&mut app, key(KeyCode::Tab)).unwrap();
+        handle_key(&mut app, key(KeyCode::Char(']'))).unwrap();
         assert_eq!(titles(&app), ["test it", "add the route"]);
         assert!(!screen(&app, 160, 40).contains("style the page"));
+        handle_key(&mut app, key(KeyCode::Tab)).unwrap();
+        assert!(app.fleet_view.section == Section::Runs);
+        handle_key(&mut app, key(KeyCode::Tab)).unwrap();
+        assert_eq!(
+            titles(&app),
+            ["test it", "add the route"],
+            "project survives switching views"
+        );
 
         // The shell tab: no model field, and it starts in the open project.
         handle_key(&mut app, key(KeyCode::Char('n'))).unwrap();
@@ -1728,8 +1742,8 @@ mod tests {
         handle_key(&mut app, key(KeyCode::BackTab)).unwrap();
         handle_key(&mut app, key(KeyCode::Esc)).unwrap();
 
-        handle_key(&mut app, key(KeyCode::BackTab)).unwrap();
-        handle_key(&mut app, key(KeyCode::BackTab)).unwrap();
+        handle_key(&mut app, key(KeyCode::Char('['))).unwrap();
+        handle_key(&mut app, key(KeyCode::Char('['))).unwrap();
         assert_eq!(app.fleet_view.tab, None, "back on all");
         assert_eq!(rows(&app).len(), 3);
         app.fleet.shutdown();
@@ -1818,7 +1832,7 @@ mod tests {
         launch.cwd = repo.clone();
         launch.isolate = true;
         let id = app.fleet.spawn("", launch).unwrap();
-        open(&mut app);
+        open(&mut app, Section::Fleet);
         until(&app, "the fix to be measured", |app| {
             app.fleet.info(id).is_some_and(|agent| {
                 agent.state == State::Idle && agent.changes.is_some_and(|c| c.files == 1)

@@ -1020,7 +1020,10 @@ impl AppView {
             }
             AppCommand::OpenImage { target } => self.open_image_command(&target),
             AppCommand::OpenLibrary => crate::ui::popups::library::open(self),
-            AppCommand::OpenAgents => crate::ui::popups::fleet::open(self),
+            AppCommand::OpenAgents => {
+                use crate::ui::popups::fleet::{self, Section};
+                fleet::open(self, Section::Runs);
+            }
             AppCommand::OpenStudio { deck } => {
                 if let Err(error) = self.open_studio(deck.as_deref()) {
                     self.push_status(format!("{error:#}"));

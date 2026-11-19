@@ -102,8 +102,7 @@ async fn blocked_merge_shows_actionable_error_until_dismissed() {
 
     let draw = |app: &AppView| render_to_string(110, 30, |f| fleet::render(f, app));
     let press = |app: &mut AppView, code: KeyCode| fleet::handle_key(app, code.into()).unwrap();
-    app.fleet_view.section = fleet::Section::Fleet;
-    fleet::open(&mut app);
+    fleet::open(&mut app, fleet::Section::Fleet);
     press(&mut app, KeyCode::Char('m'));
     app.push_status("unrelated status");
     let board = draw(&app);

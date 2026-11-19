@@ -6,6 +6,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use crate::app_view::AppView;
+use crate::ui::popups::fleet;
 
 fn app_with_session() -> AppView {
     let db = Db::open_in_memory().unwrap();
@@ -107,7 +108,7 @@ fn a_transcript_shows_reasoning_calls_answer_and_live_text() {
     live.live_reasoning = "now reading a.rs".into();
     live.live_content = "Partial answer".into();
     app.subagent_runs.push(live);
-    crate::ui::popups::fleet::open(&mut app);
+    fleet::open(&mut app, fleet::Section::Runs);
     key(&mut app, KeyCode::Enter);
     let text = screen(&mut app);
     for expected in [
@@ -139,7 +140,7 @@ fn a_transcript_shows_reasoning_calls_answer_and_live_text() {
 #[test]
 fn an_empty_conversation_says_how_sub_agents_start() {
     let mut app = app_with_session();
-    crate::ui::popups::fleet::open(&mut app);
+    fleet::open(&mut app, fleet::Section::Runs);
     let text = screen(&mut app);
     assert!(
         text.contains("No sub-agents in this conversation yet"),
