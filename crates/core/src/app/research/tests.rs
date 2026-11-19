@@ -333,7 +333,7 @@ async fn on_research_done_final_report_populates_citation_index() {
     a.on_research_done(Some((
         session_id,
         space_id.clone(),
-        space_name,
+        space_name.clone(),
         ResearchUpdate::Done(Ok(
             "# Report\n\nBody [1].\n\n## Sources\n1. https://example.com/a\n".to_string(),
         )),
@@ -344,6 +344,8 @@ async fn on_research_done_final_report_populates_citation_index() {
             .unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].1, "https://example.com/a");
+    let library = crate::canvas::library(&a.space.files_dir(&space_name));
+    assert_eq!(hits[0].0, library[0].relative);
     assert!(
         a.db.search_citations(&space_id, Some("nope.example"))
             .unwrap()
@@ -428,21 +430,16 @@ async fn plan_ready_saves_a_plan_file_record_in_the_space() {
     )));
 
     let dir = a.space.files_dir(&space_name);
-    let saved: Vec<String> = std::fs::read_dir(&dir)
-        .unwrap()
-        .filter_map(std::result::Result::ok)
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| {
-            n.starts_with("plan-")
-                && std::path::Path::new(n)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-        })
-        .collect();
-    assert_eq!(saved.len(), 1, "expected one plan file in {dir:?}");
-    let body = std::fs::read_to_string(dir.join(&saved[0])).unwrap();
-    assert!(body.contains("Research plan: rust async runtimes"));
-    assert!(body.contains("1. q1"));
+    assert!(
+        report_files(&dir).is_empty(),
+        "plans should not create Markdown files"
+    );
+    let library = crate::canvas::library(&dir);
+    assert_eq!(library.len(), 1, "expected one Studio plan in {dir:?}");
+    assert!(library[0].relative.starts_with("docs/plan-"));
+    assert_eq!(library[0].title, "Research plan: rust async runtimes");
+    let doc = crate::doc::storage::load(&dir, &library[0].relative).unwrap();
+    assert!(serde_json::to_string(&doc).unwrap().contains("q1"));
 }
 
 #[tokio::test]
@@ -826,6 +823,7 @@ async fn plan_ready_in_incognito_mode_writes_no_plan_file() {
         .filter(|n| n.starts_with("plan-"))
         .collect();
     assert!(saved.is_empty(), "no plan files in incognito: {saved:?}");
+    assert!(crate::canvas::library(&dir).is_empty());
     let stored = a.db.load_messages(&session_id).unwrap();
     assert!(
         stored.iter().all(|m| m.role != "research_plan"),
@@ -1004,19 +1002,14 @@ async fn on_research_done_final_report_posts_message_saves_file_and_notifies_whe
     );
 
     let dir = a.space.files_dir(&space_name);
-    let saved = report_files(&dir);
-    assert_eq!(
-        saved.len(),
-        1,
-        "expected exactly one saved report file in {dir:?}"
+    assert!(
+        report_files(&dir).is_empty(),
+        "reports should not create Markdown files"
     );
     let library = crate::canvas::library(&dir);
     assert_eq!(library.len(), 1, "{library:?}");
     assert_eq!(library[0].title, "Rust Async Runtimes");
-    assert_eq!(
-        library[0].relative,
-        format!("docs/{}.doc.json", saved[0].strip_suffix(".md").unwrap())
-    );
+    assert!(library[0].relative.starts_with("docs/research-"));
 }
 
 fn report_files(dir: &std::path::Path) -> Vec<String> {
@@ -1095,8 +1088,8 @@ async fn on_research_done_saves_report_to_original_space_even_if_user_switched()
     let original_files = report_files(&original_dir).len();
     assert_eq!(crate::canvas::library(&original_dir).len(), 1);
     assert_eq!(
-        original_files, 1,
-        "expected exactly one report file in original space {original_dir:?}"
+        original_files, 0,
+        "expected no Markdown files in original space {original_dir:?}"
     );
 
     let second_dir = a.space.files_dir(&second_space.name);

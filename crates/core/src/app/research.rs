@@ -798,8 +798,7 @@ impl super::App {
                 }));
 
                 // Plans contain private survey replies and must never be written in incognito.
-                if let Err(e) = self.save_space_artifact(
-                    &space_id,
+                if let Err(e) = self.save_research_doc(
                     &space_name,
                     &topic,
                     "plan",
@@ -868,25 +867,27 @@ impl super::App {
                     .as_ref()
                     .map(|(_, t)| t.clone())
                     .unwrap_or_default();
-                let mut in_library = None;
-                match self.save_research_report(&space_id, &space_name, &topic, &report) {
-                    Ok(Some(path)) => {
-                        match self.save_research_doc(&space_name, &topic, &path, &report) {
-                            Ok(relative) => in_library = Some(relative),
-                            Err(e) => self.mirror_stage(
+                let in_library =
+                    match self.save_research_doc(&space_name, &topic, "research", &report) {
+                        Ok(path) => {
+                            if let Some(relative) = &path {
+                                let rows: Vec<_> = crate::citations::parse_citations(&report)
+                                    .into_iter()
+                                    .map(|(_, url)| (url, None))
+                                    .collect();
+                                let _ = self.db.add_citations(&space_id, relative, &rows);
+                            }
+                            path
+                        }
+                        Err(e) => {
+                            self.mirror_stage(
                                 &session_id,
                                 "report doc",
                                 &format!("error — could not add the report to the library: {e}"),
-                            ),
+                            );
+                            None
                         }
-                    }
-                    Ok(None) => {}
-                    Err(e) => self.mirror_stage(
-                        &session_id,
-                        "report file",
-                        &format!("error — could not save report file: {e}"),
-                    ),
-                }
+                    };
                 if viewing {
                     self.messages.push(crate::db::Message {
                         role: "assistant".to_string(),
@@ -943,73 +944,24 @@ impl super::App {
     }
 
     // Background artifacts belong to the job's origin space, not the currently viewed one.
-    fn save_space_artifact(
-        &mut self,
-        space_id: &str,
+    fn save_research_doc(
+        &self,
         space_name: &str,
         topic: &str,
         prefix: &str,
         body: &str,
-    ) -> std::io::Result<Option<std::path::PathBuf>> {
+    ) -> anyhow::Result<Option<String>> {
         // The job's initial privacy mode forbids persisting plans as well as finished reports.
         if self.research.incognito {
             return Ok(None);
         }
-        let dir = self.space.files_dir(space_name);
-        std::fs::create_dir_all(&dir)?;
-        let slug = super::sessions::slugify(topic);
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        let name = format!("{prefix}-{slug}-{stamp}.md");
-        let path = dir.join(&name);
-        std::fs::write(&path, body)?;
-        if space_id == self.active_space.id {
-            self.rescan_files();
-        }
-        Ok(Some(path))
-    }
-
-    fn save_research_report(
-        &mut self,
-        space_id: &str,
-        space_name: &str,
-        topic: &str,
-        report: &str,
-    ) -> std::io::Result<Option<std::path::PathBuf>> {
-        let saved = self.save_space_artifact(space_id, space_name, topic, "research", report)?;
-        if let Some(path) = &saved {
-            let citations = crate::citations::parse_citations(report);
-            if !citations.is_empty() {
-                // The Sources-list format carries URLs but no titles.
-                let rows: Vec<(String, Option<String>)> =
-                    citations.into_iter().map(|(_, url)| (url, None)).collect();
-                let name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let _ = self.db.add_citations(space_id, &name, &rows);
-            }
-        }
-        Ok(saved)
-    }
-
-    // Retain the Markdown report because watches and citation lookup depend on its filename.
-    fn save_research_doc(
-        &mut self,
-        space_name: &str,
-        topic: &str,
-        report_path: &std::path::Path,
-        report: &str,
-    ) -> anyhow::Result<String> {
         let files = self.space.files_dir(space_name);
-        let stem = report_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("research");
-        let relative = format!("docs/{stem}.doc.json");
-        let doc = crate::doc::import::from_markdown(&files, report, topic)?;
+        let slug = super::sessions::slugify(topic);
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%9f");
+        let relative = format!("docs/{prefix}-{slug}-{stamp}.doc.json");
+        let doc = crate::doc::import::from_markdown(&files, body, topic)?;
         crate::doc::storage::save(&files, &relative, &doc, crate::doc::history::Who::Model)?;
-        Ok(relative)
+        Ok(Some(relative))
     }
 }
 

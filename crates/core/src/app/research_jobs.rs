@@ -108,8 +108,9 @@ impl super::App {
         let rows: Vec<_> = rows
             .into_iter()
             .filter(|(report_file, _, _)| {
-                report_file.starts_with(&prefix)
-                    && report_file
+                let name = report_file.strip_prefix("docs/").unwrap_or(report_file);
+                name.starts_with(&prefix)
+                    && name
                         .chars()
                         .nth(prefix.len())
                         .is_some_and(|c| c.is_ascii_digit())
@@ -317,6 +318,12 @@ mod tests {
 
         a.db.add_citations(
             &space_id,
+            &format!("docs/research-{slug}-20260102-000000.doc.json"),
+            &[("https://own-doc.example".to_string(), None)],
+        )
+        .unwrap();
+        a.db.add_citations(
+            &space_id,
             "research-some-other-topic-20260101-000000.md",
             &[("https://unrelated.example".to_string(), None)],
         )
@@ -326,7 +333,10 @@ mod tests {
             .previous_citations_for_research_job(&session.id, &space_id)
             .unwrap();
         let prev = prev.expect("research job session with prior citations should yield Some");
-        assert_eq!(prev, vec!["https://own-report.example".to_string()]);
+        assert_eq!(
+            prev,
+            ["https://own-doc.example", "https://own-report.example"]
+        );
         assert!(
             !prev.contains(&"https://unrelated.example".to_string()),
             "an unrelated citation elsewhere in the space must not suppress a source as \
@@ -359,7 +369,7 @@ mod tests {
         let slug_rust_async = super::super::sessions::slugify("rust async");
         a.db.add_citations(
             &space_id,
-            &format!("research-{slug_rust_async}-20260101-000000.md"),
+            &format!("docs/research-{slug_rust_async}-20260101-000000.doc.json"),
             &[("https://rust-async-report.example".to_string(), None)],
         )
         .unwrap();

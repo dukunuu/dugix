@@ -440,8 +440,9 @@ Chat search is available in chat and agent mode, never in research searcher tool
   agents → synthesis → critic → verifier → writer, with a live activity view
   and `/steer` mid-run. `/research! <topic>` runs ungated. Both create a one-off
   research job listed in `/jobs`; press `r` there to run it again. The finished report
-  is saved as `research-<topic>-<time>.md` in the space files and as a doc in
-  the **Library**, so it opens in studio to edit, comment on and export
+  and the gated plan are saved as Studio docs in the space **Library**, where you can
+  edit, comment on, or export them. The report also stays in chat; no Markdown file
+  is written unless you export one.
 - **Swarm** (`/swarm`): several agents answer each message independently
   (read-only, with tools), a reviewer checks their claims, and a writer replies
   from what held up, keeping a minority view the others missed. Every agent is a
