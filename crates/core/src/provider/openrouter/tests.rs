@@ -1683,6 +1683,61 @@ fn non_streaming_codex_bodies_keep_the_cache_key() {
     );
 }
 
+/// GPT-6.2 on Codex never serves a cached `instructions` block, so the system
+/// prompt must lead `input`, where it caches like the rest of the prefix.
+fn assert_system_prompt_leads_input(body: &serde_json::Value) {
+    assert_eq!(body["instructions"], "You are a helpful assistant.");
+    let input = body["input"].as_array().unwrap();
+    assert_eq!(input[0]["role"], "developer");
+    assert_eq!(input[0]["content"][0]["type"], "input_text");
+    assert_eq!(input[0]["content"][0]["text"], "Rules\n\nMore rules");
+    assert_eq!(input[1]["role"], "user");
+    assert_eq!(input[1]["content"][0]["text"], "hi");
+    assert_eq!(input.len(), 2);
+}
+
+#[test]
+fn codex_stream_body_sends_the_system_prompt_as_a_leading_developer_item() {
+    let messages = [
+        ChatMessage::text("system", "Rules"),
+        ChatMessage::text("system", "More rules"),
+        ChatMessage::text("user", "hi"),
+    ];
+    let codex = OpenRouter::openai_codex("k".into());
+    let body =
+        codex.codex_stream_body("gpt-6.2-sol", &messages, &ChatParams::default(), &[], false);
+    assert_system_prompt_leads_input(&body);
+}
+
+#[test]
+fn codex_gateway_body_sends_the_system_prompt_as_a_leading_developer_item() {
+    let body = serde_json::json!({
+        "model": "gpt-6.2-sol",
+        "messages": [
+            {"role": "system", "content": "Rules"},
+            {"role": "developer", "content": "More rules"},
+            {"role": "user", "content": "hi"},
+        ],
+    });
+    assert_system_prompt_leads_input(&chat_body_to_codex_body(&body, true, &[]));
+}
+
+#[test]
+fn codex_bodies_without_a_system_prompt_add_no_developer_item() {
+    let messages = [ChatMessage::text("user", "hi")];
+    let codex = OpenRouter::openai_codex("k".into());
+    let body =
+        codex.codex_stream_body("gpt-6.2-sol", &messages, &ChatParams::default(), &[], false);
+    assert_eq!(body["input"][0]["role"], "user");
+    let gateway = chat_body_to_codex_body(
+        &serde_json::json!({"model": "m", "messages": [{"role": "user", "content": "hi"}]}),
+        true,
+        &[],
+    );
+    assert_eq!(gateway["input"][0]["role"], "user");
+    assert_eq!(gateway["instructions"], "You are a helpful assistant.");
+}
+
 fn cache_ttl_messages() -> [ChatMessage; 3] {
     [
         ChatMessage {

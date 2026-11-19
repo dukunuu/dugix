@@ -167,8 +167,8 @@ pub use video::normalize_video_params;
 
 use codex::{
     accumulate_codex_tool_calls, codex_cache_headers, codex_client_version, codex_fallback_models,
-    codex_input, codex_instructions, codex_reasoning_delta, codex_response_text, codex_text_delta,
-    codex_tools, codex_usage, parse_codex_catalog, read_codex_cache, remember_turn_state,
+    codex_input, codex_reasoning_delta, codex_response_text, codex_text_delta, codex_tools,
+    codex_usage, parse_codex_catalog, read_codex_cache, remember_turn_state,
 };
 use mistral::{MistralModelsResponse, mistral_body, parse_mistral_catalog};
 use stream::{
@@ -2258,7 +2258,7 @@ impl OpenRouter {
             "model": model,
             "store": false,
             "stream": true,
-            "instructions": codex_instructions(messages),
+            "instructions": codex::CODEX_INSTRUCTIONS,
             "input": codex_input(messages),
             "text": { "verbosity": "low" },
             "include": ["reasoning.encrypted_content"],

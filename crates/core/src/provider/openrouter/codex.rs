@@ -352,22 +352,31 @@ fn output_index(value: &serde_json::Value) -> usize {
         .unwrap_or(0)
 }
 
-pub(super) fn codex_instructions(messages: &[ChatMessage]) -> String {
-    let s = messages
+/// The fixed `instructions` of every Codex request. The session's system prompt
+/// leads `input` as a developer item instead: GPT-6.2 never serves a cached
+/// `instructions` block, so a system prompt there is billed in full on every
+/// request, while the same text in `input` caches with the rest of the prefix.
+pub(crate) const CODEX_INSTRUCTIONS: &str = "You are a helpful assistant.";
+
+/// The system prompt as the developer item that leads a Codex `input`, or
+/// nothing when there is no system prompt.
+fn system_prompt_item(system: &str) -> Option<serde_json::Value> {
+    (!system.is_empty()).then(|| {
+        serde_json::json!({
+            "role": "developer",
+            "content": [{ "type": "input_text", "text": system }],
+        })
+    })
+}
+
+pub(super) fn codex_input(messages: &[ChatMessage]) -> Vec<serde_json::Value> {
+    let system = messages
         .iter()
         .filter(|m| m.role == "system")
         .map(|m| m.content.as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
-    if s.is_empty() {
-        "You are a helpful assistant.".to_string()
-    } else {
-        s
-    }
-}
-
-pub(super) fn codex_input(messages: &[ChatMessage]) -> Vec<serde_json::Value> {
-    messages
+    let conversation = messages
         .iter()
         .filter(|m| m.role != "system")
         .flat_map(|m| match m.role.as_str() {
@@ -415,7 +424,10 @@ pub(super) fn codex_input(messages: &[ChatMessage]) -> Vec<serde_json::Value> {
                 }
                 vec![serde_json::json!({ "role": "user", "content": content })]
             }
-        })
+        });
+    system_prompt_item(&system)
+        .into_iter()
+        .chain(conversation)
         .collect()
 }
 
@@ -496,7 +508,7 @@ pub fn chat_body_to_codex_body(
         .filter_map(|m| wire_text(m.get("content")?))
         .collect::<Vec<_>>()
         .join("\n\n");
-    let mut input = Vec::new();
+    let mut input: Vec<_> = system_prompt_item(&instructions).into_iter().collect();
     for message in &messages {
         let role = message
             .get("role")
@@ -564,7 +576,7 @@ pub fn chat_body_to_codex_body(
         "model": model,
         "store": false,
         "stream": stream,
-        "instructions": if instructions.is_empty() { "You are a helpful assistant." } else { &instructions },
+        "instructions": CODEX_INSTRUCTIONS,
         "input": input,
         "text": { "verbosity": "low" },
     });

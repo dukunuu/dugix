@@ -556,7 +556,9 @@ async fn host_gateway_translates_codex_responses_stream() {
         assert!(request_text.starts_with("POST /codex/responses HTTP/1.1"));
         assert!(request_text.contains("authorization: Bearer codex-access"));
         assert!(request_text.contains("chatgpt-account-id: codex-account"));
-        assert!(request_text.contains("\"instructions\":\"be helpful\""));
+        assert!(request_text.contains(
+            r#""input":[{"content":[{"text":"be helpful","type":"input_text"}],"role":"developer"}"#
+        ));
         let header = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
             upstream.len()
