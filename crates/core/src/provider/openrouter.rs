@@ -683,6 +683,44 @@ impl OpenRouter {
         }
     }
 
+    fn record_stream_usage(
+        &self,
+        model: &str,
+        usage: Option<Usage>,
+        (messages, params, tools): (&[ChatMessage], &ChatParams, &[ToolDef]),
+    ) {
+        // Research stages and fan-out branches start different conversations. Don't
+        // count their first requests as if they extended the previous agent's prompt.
+        if let Some((log, kind)) = self.usage_log.as_deref()
+            && kind.starts_with("research:")
+            && let Some(usage) =
+                usage.filter(|u| u.prompt_tokens > 0 && u.prompt_convention.ratio_is_meaningful())
+            && let Some(key) = &params.prompt_cache_key
+        {
+            let opening = &messages[..messages.len().min(2)];
+            let conversation = cache_policy::fingerprint(&(self.tag.name(), model, opening));
+            let facts = crate::db::RequestFacts {
+                prompt_tokens: usage.prompt_tokens,
+                cache_read_tokens: usage.cache_read_tokens,
+                system_hash: cache_policy::fingerprint(&messages.first()),
+                tools_hash: cache_policy::fingerprint(tools),
+            };
+            let lifetime = cache_policy::lifetime_secs(
+                self.tag,
+                model,
+                params.cache_ttl_1h,
+                params.cache_long_openai,
+            );
+            log.record_with_cache(
+                (self.tag.name(), model, kind),
+                usage,
+                (&format!("{key}:{conversation}"), &facts, lifetime),
+            );
+        } else {
+            self.record_usage(model, usage);
+        }
+    }
+
     pub fn from_key_auto(key: String) -> Self {
         if looks_like_openrouter_key(&key) {
             Self::openrouter_flavor(key)
@@ -1981,7 +2019,7 @@ impl OpenRouter {
             .await?;
         match &finish {
             Finish::Done(output) | Finish::ToolCalls(_, output) => {
-                self.record_usage(model, output.usage);
+                self.record_stream_usage(model, output.usage, (messages, params, tools));
             }
             Finish::Errored => {}
         }

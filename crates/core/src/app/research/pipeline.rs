@@ -4,7 +4,7 @@ use tokio::sync::mpsc;
 
 use crate::prompts;
 use crate::provider::openrouter::OpenRouter;
-use crate::provider::{ChatMessage, ChatParams, StreamEvent, SubagentEvent};
+use crate::provider::{ChatMessage, ChatParams, StreamEvent, SubagentEvent, cache_policy};
 use crate::subagent::{self, Role};
 use crate::tools::{NoTools, ToolBox, ToolExecutor};
 
@@ -31,6 +31,7 @@ pub(super) struct ResearchUsage {
     pub(super) session_id: String,
     pub(super) prompt_cache_key: String,
     pub(super) cache_ttl_1h: bool,
+    pub(super) cache_long_openai: bool,
     pub(super) space_id: String,
     pub(super) topic: String,
     pub(super) events: mpsc::UnboundedSender<StreamEvent>,
@@ -38,10 +39,15 @@ pub(super) struct ResearchUsage {
 }
 
 impl ResearchUsage {
-    pub(super) fn chat_params(&self) -> ChatParams {
+    pub(super) fn chat_params(&self, system: &str) -> ChatParams {
+        // Same role, same route: survey and searchers share a system prompt,
+        // and synthesis follow-ups replay it. Unrelated stages don't compete
+        // for the same sticky worker's cache entry.
+        let role = cache_policy::fingerprint(system);
         ChatParams {
-            prompt_cache_key: Some(self.prompt_cache_key.clone()),
+            prompt_cache_key: Some(format!("{}:{}", self.prompt_cache_key, &role[..12])),
             cache_ttl_1h: self.cache_ttl_1h,
+            cache_long_openai: self.cache_long_openai,
             ..ChatParams::default()
         }
     }
@@ -62,14 +68,23 @@ impl ResearchUsage {
         (provider, model, kind): (&OpenRouter, &str, &str),
         title: String,
         tools: &dyn ToolExecutor,
-        (messages, max_steps): (Vec<ChatMessage>, usize),
+        (mut messages, max_steps): (Vec<ChatMessage>, usize),
         on_step: &(dyn Fn(String) + Sync),
     ) -> Result<String, String> {
         let (events, mut steps) = mpsc::unbounded_channel::<StreamEvent>();
+        let system = messages
+            .first_mut()
+            .filter(|message| message.role == "system");
+        let params = if let Some(system) = system {
+            system.cache_breakpoint = crate::provider::model_needs_cache_breakpoints(model);
+            self.chat_params(&system.content)
+        } else {
+            self.chat_params("")
+        };
         let context = subagent::Context::new(
             provider.clone().logged(self.log(), kind),
             model.to_string(),
-            self.chat_params(),
+            params,
             events,
         )
         .with_slots(self.slots.clone());
@@ -574,6 +589,7 @@ pub struct ResearchOptions {
     pub session_id: String,
     pub prompt_cache_key: String,
     pub cache_ttl_1h: bool,
+    pub cache_long_openai: bool,
     pub space_id: String,
     pub space_name: String,
 }
@@ -807,6 +823,7 @@ async fn run_research_inner(
     );
     let prompt_cache_key = opts.prompt_cache_key.clone();
     let cache_ttl_1h = opts.cache_ttl_1h;
+    let cache_long_openai = opts.cache_long_openai;
     let ResearchOptions {
         research_provider,
         research_model,
@@ -831,6 +848,7 @@ async fn run_research_inner(
         },
         prompt_cache_key,
         cache_ttl_1h,
+        cache_long_openai,
         space_id: ids.1.clone(),
         topic: topic.clone(),
         events,

@@ -9,8 +9,14 @@ use tokio::sync::mpsc;
 use super::*;
 use crate::app::research::ResearchUpdate;
 
-/// Every request as `(system prompt, user message)`, in arrival order.
-type Seen = Arc<Mutex<Vec<(String, String)>>>;
+#[derive(Clone)]
+struct Request {
+    system: String,
+    user: String,
+    cache_key: String,
+    system_cache_marker: Option<serde_json::Value>,
+}
+type Seen = Arc<Mutex<Vec<Request>>>;
 
 /// A chat endpoint that answers each request by the stage its system prompt names.
 async fn scripted(reply: fn(&str, &str) -> String) -> (OpenRouter, Seen) {
@@ -62,8 +68,19 @@ async fn scripted(reply: fn(&str, &str) -> String) -> (OpenRouter, Seen) {
                 };
                 let (system, user) = (text_of("system"), text_of("user"));
                 let text = reply(&system, &user);
-                log.lock().unwrap().push((system, user));
-                let usage = serde_json::json!({"prompt_tokens": 10, "completion_tokens": 5});
+                let messages = request["messages"].as_array().unwrap();
+                let continued = system.contains("synthesis stage") && messages.len() > 2;
+                log.lock().unwrap().push(Request {
+                    system,
+                    user,
+                    cache_key: request["prompt_cache_key"].as_str().unwrap().to_owned(),
+                    system_cache_marker: messages[0]["content"][0].get("cache_control").cloned(),
+                });
+                let usage = serde_json::json!({
+                    "prompt_tokens": if continued { 2000 } else { 1500 },
+                    "completion_tokens": 5,
+                    "prompt_tokens_details": {"cached_tokens": if continued { 1500 } else { 0 }}
+                });
                 let (mime, body) = if request["stream"] == true {
                     let chunk = serde_json::json!({"choices":[{"delta":{"content":text},"finish_reason":"stop"}],"usage":usage});
                     (
@@ -91,7 +108,7 @@ async fn scripted(reply: fn(&str, &str) -> String) -> (OpenRouter, Seen) {
 fn stage_reply(system: &str, user: &str) -> String {
     if system.contains("planning stage") {
         r#"[{"question":"Q-alpha"},{"question":"Q-beta"}]"#.into()
-    } else if system.contains("searcher agent") {
+    } else if system.contains("You are a research searcher agent.") {
         if user.contains("preliminary survey") {
             "The landscape overview [1].\nSources:\n1. https://shared.example".into()
         } else if user.contains("Q-alpha") {
@@ -113,7 +130,10 @@ fn stage_reply(system: &str, user: &str) -> String {
 }
 
 /// Run research end to end against `reply`; the report and every request seen.
-async fn run_scripted(reply: fn(&str, &str) -> String) -> (String, Vec<(String, String)>) {
+async fn run_scripted(
+    model: &str,
+    reply: fn(&str, &str) -> String,
+) -> (String, Vec<Request>, Vec<(String, u64)>) {
     let root = std::env::temp_dir().join(format!("dugix-research-run-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let db_path = root.join("dugix.db");
@@ -135,7 +155,7 @@ async fn run_scripted(reply: fn(&str, &str) -> String) -> (String, Vec<(String, 
     let (_steer_tx, steer_rx) = mpsc::unbounded_channel();
     run_research(ResearchOptions {
         research_provider: provider.clone(),
-        research_model: "m".into(),
+        research_model: model.into(),
         embedding_provider: provider,
         embedding_model: String::new(),
         db_path: db_path.clone(),
@@ -147,7 +167,8 @@ async fn run_scripted(reply: fn(&str, &str) -> String) -> (String, Vec<(String, 
         tx,
         session_id: "s1".into(),
         prompt_cache_key: "k".into(),
-        cache_ttl_1h: false,
+        cache_ttl_1h: true,
+        cache_long_openai: false,
         space_id: "space".into(),
         space_name: "default".into(),
     })
@@ -160,20 +181,28 @@ async fn run_scripted(reply: fn(&str, &str) -> String) -> (String, Vec<(String, 
     }
     let report = report.expect("the run finished");
     let seen = seen.lock().unwrap().clone();
+    let verdicts = crate::db::Db::open(&db_path)
+        .unwrap()
+        .cache_verdict_counts(None)
+        .unwrap();
     std::fs::remove_dir_all(root).unwrap();
-    (report, seen)
+    (report, seen, verdicts)
 }
 
-fn user_of(seen: &[(String, String)], stage: &str) -> String {
+fn user_of(seen: &[Request], stage: &str) -> String {
     seen.iter()
-        .find(|(system, _)| system.contains(stage))
-        .map(|(_, user)| user.clone())
+        .find(|request| request.system.contains(stage))
+        .map(|request| request.user.clone())
         .unwrap_or_else(|| panic!("no {stage} request"))
 }
 
 #[tokio::test]
 async fn citations_survive_from_searchers_to_the_report() {
-    let (report, seen) = run_scripted(stage_reply).await;
+    let (report, seen, _) = run_scripted("m", stage_reply).await;
+    assert!(
+        seen.iter()
+            .all(|request| request.system_cache_marker.is_none())
+    );
     let user_of = |stage: &str| user_of(&seen, stage);
 
     // One page, one number, for every searcher that cited it.
@@ -220,8 +249,11 @@ fn gap_reply(system: &str, user: &str) -> String {
             "Gaps:\n1. Q-delta?".into()
         };
     }
-    if system.contains("searcher agent") && user.contains("Q-gamma") {
+    if system.contains("You are a research searcher agent.") && user.contains("Q-gamma") {
         return "Gamma fact [1].\nSources:\n1. https://gamma.example".into();
+    }
+    if system.contains("synthesis stage") && user.contains("Additional searcher findings") {
+        return "Alpha fact [1]. Beta detail [2]. Gamma fact [3].".into();
     }
     if system.contains("final writer stage") {
         return "# Report\n\nGamma fact [3]. Alpha fact [1].".into();
@@ -231,12 +263,35 @@ fn gap_reply(system: &str, user: &str) -> String {
 
 #[tokio::test]
 async fn a_gap_round_extends_the_shared_numbering_and_open_gaps_are_reported() {
-    let (report, seen) = run_scripted(gap_reply).await;
+    let (report, seen, verdicts) = run_scripted("claude-sonnet-4", gap_reply).await;
+    let synthesis: Vec<_> = seen
+        .iter()
+        .filter(|r| r.system.contains("synthesis stage"))
+        .collect();
+    assert_eq!(synthesis.len(), 2);
+    assert_eq!(synthesis[0].cache_key, synthesis[1].cache_key);
+    let searchers: Vec<_> = seen
+        .iter()
+        .filter(|r| r.system.contains("You are a research searcher agent."))
+        .collect();
+    assert_eq!(searchers.len(), 4);
+    assert!(
+        searchers
+            .iter()
+            .all(|r| r.cache_key == searchers[0].cache_key)
+    );
+    assert_ne!(searchers[0].cache_key, synthesis[0].cache_key);
+    let marker = serde_json::json!({"type":"ephemeral","ttl":"1h"});
+    assert!(
+        seen.iter()
+            .all(|r| r.system_cache_marker.as_ref() == Some(&marker))
+    );
+    assert_eq!(verdicts, [("first".to_owned(), 10), ("hit".to_owned(), 1)]);
     let merge = seen
         .iter()
         .rev()
-        .find(|(system, _)| system.contains("synthesis stage"))
-        .map(|(_, user)| user.clone())
+        .find(|request| request.system.contains("synthesis stage"))
+        .map(|request| request.user.clone())
         .unwrap();
     assert!(merge.contains("Gamma fact [3]."), "{merge}");
     assert!(

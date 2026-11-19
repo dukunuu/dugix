@@ -5,6 +5,8 @@
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 
+use sha2::{Digest as _, Sha256};
+
 use super::{BackendTag, ChatParams, model_needs_cache_breakpoints};
 
 /// Extended retention for models before GPT-5.6; free.
@@ -22,6 +24,18 @@ const HOURS_24: u64 = 86_400;
 static REFUSED: LazyLock<Mutex<HashSet<Refusal>>> = LazyLock::new(Mutex::default);
 
 type Refusal = (BackendTag, String, &'static str);
+
+/// Stable, content-free identifier for a serialized prompt segment.
+pub(crate) fn fingerprint(value: &(impl serde::Serialize + ?Sized)) -> String {
+    use std::fmt::Write as _;
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
 
 /// A request failed because the provider rejected one lifetime field.
 #[derive(Debug)]

@@ -116,6 +116,25 @@ pub fn classify(
     }
 }
 
+impl super::UsageLog {
+    /// Background requests bypass App's chat meter; record their reuse beside the usage row.
+    pub(crate) fn record_with_cache(
+        &self,
+        (backend, model, kind): (&str, &str, &str),
+        usage: crate::provider::Usage,
+        (cache_key, facts, lifetime): (&str, &RequestFacts, u64),
+    ) {
+        let (Some(session_id), Ok(db)) = (self.session_id.as_deref(), Db::open(&self.path)) else {
+            return;
+        };
+        let previous = db.last_lane_request(session_id, cache_key);
+        let classified = classify(previous.as_ref(), Utc::now(), facts, lifetime);
+        if let Ok(id) = db.record_usage(backend, model, usage, self, kind) {
+            let _ = db.record_request_cache(id, session_id, cache_key, 0, &classified, facts);
+        }
+    }
+}
+
 impl Db {
     /// Store a request's reuse accounting beside its usage row.
     #[allow(clippy::too_many_arguments)]

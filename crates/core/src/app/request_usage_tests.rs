@@ -441,7 +441,7 @@ async fn workflow_server(
             socket.read_exact(&mut body).await.unwrap();
             let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(request["stream"], streaming);
-            let usage = serde_json::json!({"prompt_tokens":100,"completion_tokens":10,"cost":0.01});
+            let usage = serde_json::json!({"prompt_tokens":100,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":0},"cost":0.01});
             let (mime, body) = if streaming {
                 let value = serde_json::json!({"choices":[{"delta":{"content":text},"finish_reason":"stop"}],"usage":usage});
                 (
@@ -540,6 +540,7 @@ async fn research_pipeline_logs_every_stage_and_respects_incognito() {
                 session_id: session.clone(),
                 prompt_cache_key: "research-test".into(),
                 cache_ttl_1h: false,
+                cache_long_openai: false,
                 space_id: app.active_space.id.clone(),
                 space_name: app.active_space.name.clone(),
             }),
@@ -563,6 +564,12 @@ async fn research_pipeline_logs_every_stage_and_respects_incognito() {
             ]
         };
         assert_eq!(kinds, expected);
+        let misses = app.load_usage().misses;
+        if incognito {
+            assert!(misses.is_empty(), "{misses:?}");
+        } else {
+            assert_eq!(misses, [("first".to_owned(), 7)]);
+        }
         assert!(
             rows.iter()
                 .all(|r| r.usage.cost == Some(0.01) && r.tools.is_none())

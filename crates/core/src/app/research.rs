@@ -461,6 +461,7 @@ impl super::App {
             session_id: session.id,
             prompt_cache_key,
             cache_ttl_1h: self.settings.cache_lifetime == "extended",
+            cache_long_openai: self.settings.cache_long_openai,
             space_id,
             space_name,
         }));

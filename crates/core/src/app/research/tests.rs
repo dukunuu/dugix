@@ -21,14 +21,25 @@ fn research_params_pass_the_cache_ttl_experiment() {
             session_id: "s".to_string(),
             prompt_cache_key: "research:s:0".to_string(),
             cache_ttl_1h: enabled,
+            cache_long_openai: enabled,
             space_id: "sp".to_string(),
             topic: "topic".to_string(),
             events: mpsc::unbounded_channel().0,
             slots: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
         };
-        let params = usage.chat_params();
+        let params = usage.chat_params(SEARCHER_PROMPT);
         assert_eq!(params.cache_ttl_1h, enabled);
-        assert_eq!(params.prompt_cache_key.as_deref(), Some("research:s:0"));
+        assert_eq!(params.cache_long_openai, enabled);
+        let key = params.prompt_cache_key.as_deref().unwrap();
+        assert!(key.starts_with("research:s:0:"));
+        assert_eq!(
+            params.prompt_cache_key,
+            usage.chat_params(SEARCHER_PROMPT).prompt_cache_key
+        );
+        assert_ne!(
+            params.prompt_cache_key,
+            usage.chat_params(PLANNER_PROMPT).prompt_cache_key
+        );
     }
 }
 
@@ -511,6 +522,7 @@ async fn closed_reply_channel_fails_plan_approval_closed() {
         session_id: ids.0.clone(),
         prompt_cache_key: "s:0".to_string(),
         cache_ttl_1h: false,
+        cache_long_openai: false,
         space_id: ids.1.clone(),
         topic: "topic".to_string(),
         events: mpsc::unbounded_channel().0,
