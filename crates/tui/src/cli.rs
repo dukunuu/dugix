@@ -648,7 +648,7 @@ pub async fn run(cmd: Command) -> Result<()> {
             quiet,
         } => research(topic, model, space, approve, json, quiet).await,
         Command::Connectors { cmd } => crate::connectors_cli::run(cmd).await,
-        Command::Jobs { cmd } => jobs(cmd).await,
+        Command::Jobs { cmd } => Box::pin(jobs(cmd)).await,
         Command::Usage {
             session,
             range,

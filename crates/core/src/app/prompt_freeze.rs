@@ -174,6 +174,8 @@ impl App {
         let identity = self.prefix_identity();
         if let Some(prefix) = self.prefixes.get(&id)
             && prefix.identity_hash == identity
+            // A frozen prefix cannot advertise a tool that no longer has a dispatcher.
+            && !prefix.tools.iter().any(|tool| tool.name == "proc")
         {
             self.prompt_datetime.clone_from(&prefix.made_at);
             return;
@@ -382,6 +384,26 @@ mod tests {
         let after = frozen(&a);
         assert_eq!(after.0, before.0 + 1);
         assert_ne!(after.2, before.2);
+    }
+
+    #[test]
+    fn a_frozen_prefix_with_the_retired_proc_tool_is_rebuilt_once() {
+        let mut a = started();
+        let id = a.session.as_ref().unwrap().id.clone();
+        let prefix = a.prefixes.get_mut(&id).unwrap();
+        prefix.tools.push(ToolDef {
+            name: "proc".into(),
+            description: String::new(),
+            parameters: serde_json::json!({}),
+        });
+
+        a.ensure_prompt_prefix();
+        let prefix = a.active_prefix().unwrap();
+        assert_eq!(prefix.generation, 1);
+        assert!(prefix.tools.iter().all(|tool| tool.name != "proc"));
+
+        a.ensure_prompt_prefix();
+        assert_eq!(a.active_prefix().unwrap().generation, 1);
     }
 
     #[test]

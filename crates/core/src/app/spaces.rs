@@ -19,6 +19,7 @@ impl App {
     pub fn set_active_space(&mut self, row: SpaceRow) {
         self.active_space = row;
         self.session = None;
+        self.caches.sessions.clear();
         self.reset_work_mode();
         self.messages.clear();
         self.mask_through = 0;

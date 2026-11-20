@@ -52,7 +52,7 @@ pub(crate) fn argument(text: &str) -> Option<(Kind, usize)> {
         .map_or(token, |c| c.name);
     let mut tail = &command[end..];
     let kind = match canonical {
-        "agent" => Kind::Directory,
+        "agent" | "auto" => Kind::Directory,
         "mode" => {
             tail = tail.trim_start();
             let end = tail.find(char::is_whitespace)?;

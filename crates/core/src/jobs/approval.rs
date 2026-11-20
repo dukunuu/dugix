@@ -8,13 +8,24 @@ use crate::tools::{ApprovalRequest, Approver, Decision, Effect, Gate, ToolExecut
 /// Unattended uncertainty is a terminal, reviewable result, never an approval.
 pub const PARKED: &str = "parked: needs the user's approval · the job will stop here";
 
-/// The toolbox runs the normal Decider chain in auto mode, then sends any Ask here.
-#[derive(Default)]
+/// Parks unattended calls that need approval. Jobs opt in to the Decider chain separately.
 pub struct JobApprover {
+    auto_approve: bool,
     pending: Mutex<Option<String>>,
 }
 
 impl JobApprover {
+    pub(super) fn new(auto_approve: bool) -> Self {
+        Self {
+            auto_approve,
+            pending: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn auto_approve(&self) -> bool {
+        self.auto_approve
+    }
+
     pub fn summary(&self) -> Option<String> {
         self.pending.lock().expect("job approval").clone()
     }
@@ -136,9 +147,7 @@ impl ToolExecutor for JobExecutor {
             }
             // Non-workspace mutations can run scripts and install skills: they have no
             // workspace approval/confinement path.
-            if !self.inner.is_read_only(name, args)
-                && !matches!(name, "fs" | "shell" | "proc" | "batch")
-            {
+            if !self.inner.is_read_only(name, args) && !matches!(name, "fs" | "shell" | "batch") {
                 self.approver.park(format!("{PARKED}\n{name} {args}"));
                 return (PARKED.into(), "parked".into());
             }

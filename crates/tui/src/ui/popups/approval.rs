@@ -209,7 +209,6 @@ fn explain(tool: &str, action: &str, text: &str) -> String {
         ("fs", "delete") => format!("The agent wants to delete {path} ({}).", lines(deleted)),
         ("fs", "move") => format!("The agent wants to {head}."),
         ("shell", _) => "The agent wants to run this command:".to_string(),
-        ("proc", _) => "The agent wants to start this in the background:".to_string(),
         ("task", _) => {
             "The agent wants a sub-agent to edit files in its own git worktree:".to_string()
         }

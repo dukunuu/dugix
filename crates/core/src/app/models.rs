@@ -525,9 +525,7 @@ impl App {
                 self.push_status(format!("drafter model: {id}"));
             }
         }
-        if self.work_mode == super::WorkMode::AgentAuto
-            && self.model_pick_target == ModelPickTarget::Session
-        {
+        if self.work_mode.is_agent() && self.model_pick_target == ModelPickTarget::Session {
             self.refresh_toolbox();
         }
         Ok(())

@@ -165,8 +165,6 @@ impl App {
                 &s.id,
                 self.workspace.as_ref().map(|workspace| workspace.root()),
             )?;
-            self.db
-                .set_session_workspace_mode(&s.id, self.work_mode.binding_mode())?;
         }
         let id = s.id.clone();
         self.session = Some(s);

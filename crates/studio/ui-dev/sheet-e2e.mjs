@@ -377,6 +377,39 @@ const tests = {
     assert.equal((await commands(page, 'Undo')).length, 2, 'the toolbar button too');
     await page.close();
   },
+  async clipboardMenuValidation() {
+    const page = await open('dark');
+    const validate = () => page.evaluate(() => ['beforecut', 'beforecopy', 'beforepaste'].map(type => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      document.activeElement.dispatchEvent(event);
+      return event.defaultPrevented;
+    }));
+    await click(page, 'A2');
+    assert.deepEqual(await validate(), [true, true, true], 'WebKit enables Edit commands for a grid selection');
+    await page.keyboard.press('F2');
+    assert.deepEqual(await validate(), [false, false, false], 'cell editing keeps the browser’s native text clipboard');
+    await page.close();
+  },
+  async clipboardShortcuts() {
+    const page = await open('dark');
+    await drag(page, 'A2', 'B3');
+    await page.keyboard.press(`${MOD}+c`);
+    await page.locator('#sheet-app .sg-copy').waitFor();
+    await click(page, 'G2');
+    await page.keyboard.press(`${MOD}+v`);
+    await page.waitForFunction(() => window.__mock.commands.some(c => c.command === 'SheetApply'));
+    assert.deepEqual((await lastApply(page)).ops, [{ op: 'copy', tab: 'Budget', from: 'A2:B3', to: 'G2', cut: false }]);
+    assert.equal(await addr(page), 'G2:H3');
+    await click(page, 'A9');
+    await page.keyboard.press(`${MOD}+x`);
+    await click(page, 'G9');
+    await page.keyboard.press(`${MOD}+v`);
+    await page.waitForFunction(() => window.__mock.undoDepth === 2);
+    assert.deepEqual((await lastApply(page)).ops, [{ op: 'copy', tab: 'Budget', from: 'A9', to: 'G9', cut: true }]);
+    assert.equal(await inputOf(page, 'A9'), undefined);
+    assert.equal(await inputOf(page, 'G9'), 'Training');
+    await page.close();
+  },
   async clipboard() {
     const page = await open('dark');
     // Copy writes the display values as TSV and an HTML table, and shows the source range.
@@ -949,6 +982,23 @@ const tests = {
     assert.ok((await edit.textContent()).includes('2 changes: set cells, format'));
     await edit.getByRole('button', { name: 'Apply suggestion' }).click();
     assert.deepEqual((await commands(page, 'ApplyEdit')).at(-1), { command: 'ApplyEdit', owner: 'suggest', edit: 'e1' });
+    await page.close();
+  },
+  async libraryThumbnailLayout() {
+    const now = new Date().toISOString();
+    const items = [
+      { kind: 'doc', relative: 'docs/notes.doc.json', title: 'Notes', modified: now, count: 3, thumb: null },
+      { kind: 'sheet', relative: 'sheets/q3-budget.sheet.json', title: 'Q3 budget', modified: now, count: 57, thumb: '/library/deck-2.png' },
+      { kind: 'deck', relative: 'decks/review.deck.json', title: 'Review', modified: now, count: 4, thumb: '/library/deck-1.png' },
+    ];
+    const page = await open('dark', undefined, { scripts: [`window.__libraryItems = ${JSON.stringify(items)};`, libraryMock] });
+    await page.locator('#sheet-app .crumb-link').click();
+    const preview = page.getByRole('button', { name: /^Open Q3 budget/ }).locator('.lib-thumb');
+    await preview.locator('img').waitFor();
+    const box = await preview.boundingBox();
+    const deck = await page.getByRole('button', { name: /^Open Review/ }).boundingBox();
+    assert.ok(Math.abs(box.height - box.width * 9 / 16) < 1, 'sheet uses the same 16:9 thumbnail frame as other files');
+    assert.ok(box.x + box.width <= deck.x, 'the sheet preview does not overlap the next card');
     await page.close();
   },
   async exportTitleAndLibrary() {

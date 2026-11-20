@@ -85,7 +85,6 @@ pub fn run(
     Box::pin(async move {
         let result = Box::pin(run_loop(&mut app, terminal, selection_requests)).await;
         app.cancel_chat_tasks();
-        app.procs.shutdown().await;
         app.stop_local_servers().await;
         result
     })
@@ -427,6 +426,7 @@ fn handle_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
 
     match app.popup {
         Popup::Model => ui::popups::model::handle_key(app, key)?,
+        Popup::Harpoon => ui::popups::harpoon::handle_key(app, key)?,
         Popup::Session => crate::ui::popups::session::handle_key(app, key)?,
         Popup::Key => crate::ui::popups::key::handle_key(app, key),
         Popup::Settings => ui::popups::settings::handle_key(app, key)?,
@@ -455,7 +455,6 @@ fn handle_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
         }
         Popup::Jobs => ui::popups::jobs::handle_key(app, key)?,
         Popup::Harness => ui::popups::harness::handle_key(app, key)?,
-        Popup::Procs => ui::popups::procs::handle_key(app, key)?,
         Popup::Help => ui::popups::help::handle_key(app, key),
         Popup::ImageViewer => ui::popups::image_viewer::handle_key(app, key),
         Popup::Connectors => ui::popups::connectors::handle_key(app, key),
@@ -697,6 +696,12 @@ fn handle_normal(app: &mut AppView, key: KeyEvent) -> Result<()> {
         }
     }
 
+    if key.code == KeyCode::F(3) && key.modifiers.is_empty() {
+        return app.execute(AppCommand::Harpoon {
+            action: dugix_core::app::HarpoonAction::Open,
+        });
+    }
+
     let key = if app.vim_enabled {
         match app.vim.key(&mut app.input, key) {
             crate::vim::Outcome::Handled => {
@@ -717,8 +722,7 @@ fn handle_normal(app: &mut AppView, key: KeyEvent) -> Result<()> {
         KeyCode::BackTab => {
             let mode = match app.work_mode {
                 WorkMode::Chat => WorkMode::Agent,
-                WorkMode::Agent => WorkMode::AgentAuto,
-                WorkMode::AgentAuto => WorkMode::Chat,
+                WorkMode::Agent => WorkMode::Chat,
             };
             let root = app
                 .workspace
@@ -779,25 +783,6 @@ fn handle_normal(app: &mut AppView, key: KeyEvent) -> Result<()> {
         KeyCode::Char('g') if ctrl => app.popup = Popup::Context,
         KeyCode::F(1) => app.open_help(),
         KeyCode::F(2) => crate::interactive::focus(app),
-        KeyCode::Char(c @ '1'..='9')
-            if key.modifiers.contains(KeyModifiers::ALT)
-                && key.modifiers.contains(KeyModifiers::SHIFT) =>
-        {
-            app.pin_session(c as usize - '1' as usize);
-        }
-        KeyCode::Char(c @ '1'..='9')
-            if key.modifiers.contains(KeyModifiers::ALT) && !app.welcome_targets.is_empty() =>
-        {
-            let slot = c as usize - '1' as usize;
-            if slot < app.welcome_targets.len() {
-                app.open_welcome_session(slot)?;
-            } else {
-                app.open_pin(slot)?;
-            }
-        }
-        KeyCode::Char(c @ '1'..='9') if key.modifiers.contains(KeyModifiers::ALT) => {
-            app.open_pin(c as usize - '1' as usize)?;
-        }
         KeyCode::Backspace if ctrl => {
             app.input.delete_word();
             app.refresh_at_matches();
@@ -1279,14 +1264,20 @@ mod tests {
                 )
                 .await
         });
-        let event = tokio::time::timeout(std::time::Duration::from_secs(5), app.core.next_event())
-            .await
-            .unwrap();
-        assert!(
-            matches!(event, AppEvent::Status(status) if status == "approval needed · fs write")
-        );
+        // The decider's fallback status can arrive before the approval request.
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let event = app.core.next_event().await;
+                if matches!(&event, AppEvent::Status(status) if status == "approval needed · fs write") {
+                    break event;
+                }
+                app.apply_event(&event);
+            }
+        })
+        .await
+        .expect("expected a write approval request");
         assert_ne!(app.popup, Popup::Approval);
-        app.apply_event(&AppEvent::HistoryInvalidated);
+        app.apply_event(&event);
         assert_eq!(app.popup, Popup::Approval);
         assert_eq!(app.approval_request, app.approvals.pending_request);
         assert_eq!(
@@ -1564,10 +1555,10 @@ mod tests {
     }
 
     #[test]
-    fn shift_tab_cycles_all_three_modes() {
+    fn shift_tab_toggles_between_agent_and_chat() {
         let mut app = test_app();
         app.set_input("keep this draft");
-        for mode in [WorkMode::Agent, WorkMode::AgentAuto, WorkMode::Chat] {
+        for mode in [WorkMode::Agent, WorkMode::Chat, WorkMode::Agent] {
             handle_key(&mut app, KeyCode::BackTab.into()).unwrap();
             assert_eq!(app.work_mode, mode);
             assert_eq!(app.input_text(), "keep this draft");
@@ -1585,9 +1576,6 @@ mod tests {
         })
         .unwrap();
         app.set_input("keep this draft");
-        handle_key(&mut app, KeyCode::BackTab.into()).unwrap();
-        assert_eq!(app.work_mode, WorkMode::AgentAuto);
-        assert_eq!(app.input_text(), "keep this draft");
         handle_key(&mut app, KeyCode::BackTab.into()).unwrap();
         assert_eq!(app.work_mode, WorkMode::Chat);
         assert_eq!(app.input_text(), "keep this draft");
@@ -2167,53 +2155,91 @@ mod tests {
     }
 
     #[test]
-    fn welcome_recent_sessions_open_by_alt_digit_and_click() {
+    fn harpoon_opens_recent_chats_across_spaces_and_jumps_to_pins() {
         let mut app = test_app();
-        let space = app.core.active_space.id.clone();
-        for title in ["alpha", "bravo"] {
-            let s = app
-                .core
-                .db
-                .create_session(title, "a/one", &space, "chat")
-                .unwrap();
-            app.core.db.add_user_message(&s.id, "hi").unwrap();
-        }
+        let home = app.active_space.id.clone();
+        let other = app.db.create_space("fieldwork").unwrap();
+        let first = app
+            .db
+            .create_session("alpha", "a/one", &home, "chat")
+            .unwrap();
+        let second = app
+            .db
+            .create_session("bravo", "a/one", &other.id, "chat")
+            .unwrap();
+        app.db
+            .add_user_message(&second.id, "in the other space")
+            .unwrap();
+        app.core.switch_to_session_by_id(&first.id).unwrap();
+
+        handle_key(&mut app, KeyCode::F(3).into()).unwrap();
+        assert_eq!(app.popup, Popup::Harpoon);
+        let screen = draw(&mut app, 100, 40).join("\n");
+        assert!(screen.contains("fieldwork / bravo"), "{screen}");
+        assert!(screen.contains("Harpoon · Recent chats"), "{screen}");
+        app.set_input("unfinished draft");
+        handle_key(&mut app, KeyCode::Enter.into()).unwrap();
+        assert_eq!(app.session.as_ref().unwrap().id, first.id);
+        assert_eq!(app.input_text(), "unfinished draft");
+        app.clear_input();
+        handle_key(&mut app, KeyCode::F(3).into()).unwrap();
+        handle_key(&mut app, KeyCode::Enter.into()).unwrap();
+        assert_eq!(app.session.as_ref().unwrap().id, second.id);
+        assert_eq!(app.active_space.id, other.id);
+        assert_eq!(app.messages[0].content, "in the other space");
+
+        handle_key(&mut app, KeyCode::F(3).into()).unwrap();
+        handle_key(&mut app, KeyCode::Char('p').into()).unwrap();
+        handle_key(&mut app, KeyCode::Char('2').into()).unwrap();
+        assert_eq!(app.session_pins[1].as_deref(), Some(second.id.as_str()));
+        app.core.switch_to_session_by_id(&first.id).unwrap();
+        app.run_command("harpoon pin 1").unwrap();
+        app.run_command("harpoon 2").unwrap();
+        assert_eq!(app.session.as_ref().unwrap().id, second.id);
+        assert_eq!(app.active_space.id, other.id);
+
+        app.run_command("recent").unwrap();
+        handle_key(&mut app, KeyCode::Tab.into()).unwrap();
+        let screen = draw(&mut app, 100, 40).join("\n");
+        assert!(screen.contains("Harpoon · Pins"), "{screen}");
+        assert!(screen.contains("2 fieldwork / bravo"), "{screen}");
+        handle_key(&mut app, KeyCode::Char('1').into()).unwrap();
+        assert_eq!(app.session.as_ref().unwrap().id, first.id);
+        assert_eq!(app.active_space.id, home);
+    }
+
+    #[test]
+    fn harpoon_does_not_reopen_a_deleted_recent_chat_from_cache() {
+        let mut app = test_app();
+        let space = app.active_space.id.clone();
+        let target = app
+            .db
+            .create_session("target", "a/one", &space, "chat")
+            .unwrap();
+        app.open_session_picker().unwrap();
+        handle_key(&mut app, KeyCode::Esc.into()).unwrap();
+        handle_key(&mut app, KeyCode::F(3).into()).unwrap();
+        app.db.delete_session(&target.id).unwrap();
+        handle_key(&mut app, KeyCode::Enter.into()).unwrap();
+        assert!(app.session.is_none());
+    }
+
+    #[test]
+    fn welcome_recent_sessions_open_by_click() {
+        let mut app = test_app();
+        let space = app.active_space.id.clone();
+        let session = app
+            .db
+            .create_session("alpha", "a/one", &space, "chat")
+            .unwrap();
+        app.db.add_user_message(&session.id, "hi").unwrap();
         let screen = draw(&mut app, 100, 40);
-        assert_eq!(app.welcome_targets.len(), 2, "{}", screen.join("\n"));
-        let second = app.welcome_targets[1].1.clone();
-
-        let alt2 = KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT);
-        handle_key(&mut app, alt2).unwrap();
-        assert_eq!(
-            app.session.as_ref().map(|s| s.id.as_str()),
-            Some(second.as_str())
-        );
-
-        app.welcome_targets.clear();
-        let alt_shift_1 =
-            KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT | KeyModifiers::SHIFT);
-        handle_key(&mut app, alt_shift_1).unwrap();
-        assert_eq!(app.session_pins[0].as_deref(), Some(second.as_str()));
-        handle_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT),
-        )
-        .unwrap();
-        assert_eq!(
-            app.session.as_ref().map(|s| s.id.as_str()),
-            Some(second.as_str())
-        );
-
-        // A conversation is showing now: the stale welcome targets are gone.
-        draw(&mut app, 100, 40);
-        assert!(app.welcome_targets.is_empty());
-
-        // Back on the start screen, a click on the first row opens it.
-        app.new_session();
-        draw(&mut app, 100, 40);
+        assert_eq!(app.welcome_targets.len(), 1, "{}", screen.join("\n"));
         let (rect, first) = app.welcome_targets[0].clone();
         click(&mut app, rect.x + rect.width / 2, rect.y);
         assert_eq!(app.session.as_ref().map(|s| s.id.clone()), Some(first));
+        draw(&mut app, 100, 40);
+        assert!(app.welcome_targets.is_empty());
     }
 
     #[test]

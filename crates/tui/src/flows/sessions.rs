@@ -108,20 +108,20 @@ impl AppView {
         Ok(())
     }
 
-    /// Pin the current chat under Alt+1…9; on an occupied slot, re-pin.
+    /// Pin the current chat; on an occupied slot, re-pin.
     pub fn pin_session(&mut self, slot: usize) {
         let Some(session) = self.core.session.as_ref().map(|s| s.id.clone()) else {
             self.push_status("nothing to pin yet — open a chat first".to_string());
             return;
         };
         self.session_pins[slot] = Some(session);
-        self.push_status(format!("pinned to Alt+{}", slot + 1));
+        self.push_status(format!("pinned to Harpoon slot {}", slot + 1));
     }
 
-    /// Open the chat pinned to Alt+1…9, or tell the user the slot is free.
+    /// Open the chat pinned to this slot, or tell the user the slot is free.
     pub fn open_pin(&mut self, slot: usize) -> Result<()> {
         let Some(id) = self.session_pins[slot].clone() else {
-            self.push_status(format!("Alt+{} is not pinned", slot + 1));
+            self.push_status(format!("Harpoon slot {} is empty", slot + 1));
             return Ok(());
         };
         if self.core.db.get_session(&id)?.is_none() {

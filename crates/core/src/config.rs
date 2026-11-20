@@ -48,17 +48,26 @@ struct Config {
     extract: Option<toml::Value>,
 }
 
-/// Machine-local rules and model thresholds for agent-auto policy.
+/// Machine-local rules and model thresholds for agent approvals.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct AgentConfig {
     pub allow: Vec<String>,
+    /// Run single plain allowlisted commands without asking.
+    #[serde(default = "default_true")]
+    pub safe_exec: bool,
+    /// Auto-approve edits inside the workspace; deletes still ask.
+    pub workspace_writes: bool,
     pub dugix_repo: Option<String>,
     pub decider: Option<ModelDecider>,
     pub decider_model: String,
     pub scope_threshold: f64,
     pub risk_threshold: f64,
     pub exec_risk_threshold: f64,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Model policy following the deterministic rules.
@@ -74,6 +83,8 @@ impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             allow: Vec::new(),
+            safe_exec: default_true(),
+            workspace_writes: false,
             dugix_repo: None,
             decider: None,
             decider_model: "typesafe/jev-1.14".into(),

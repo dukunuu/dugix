@@ -213,11 +213,9 @@ pub trait Approver: Send + Sync {
 pub struct ToolBox {
     /// Confined agent filesystem access; absent outside agent mode.
     pub workspace: Option<Arc<Workspace>>,
-    /// App-owned background commands, shared across toolbox refreshes.
-    pub procs: Arc<crate::workspace::procs::Procs>,
     /// Eval write confinement; auto-approved commands also confine per call.
     pub confine_shell_writes: Option<PathBuf>,
-    /// Present only in agent-auto mode, with rules first.
+    /// Agent approval policy, with rules first; absent for manual gates.
     pub auto_decider: Option<Arc<Chain>>,
     pub sandbox_available: bool,
     /// Session id and last user message for the current turn.
@@ -754,12 +752,7 @@ impl ToolExecutor for ToolBox {
                 exec: true,
                 ..Effect::read_only()
             },
-            Ok("proc_start") => Effect {
-                exec: true,
-                ..Effect::barrier()
-            },
-            Ok("shell_log" | "proc_read" | "proc_wait" | "proc_list") => Effect::read_only(),
-            Ok("proc_kill") => Effect::barrier(),
+            Ok("shell_log") => Effect::read_only(),
             Ok(
                 action @ ("fs_list" | "fs_glob" | "fs_grep" | "fs_read" | "fs_edit" | "fs_write"
                 | "fs_move" | "fs_delete"),
@@ -829,7 +822,7 @@ impl ToolExecutor for ToolBox {
                 let Ok((name, args)) = public_call(name, args) else {
                     continue;
                 };
-                if !(name.starts_with("fs_") || matches!(name.as_str(), "shell_run" | "proc_start"))
+                if !(name.starts_with("fs_") || name == "shell_run")
                     || is_read_only_tool(&name, &args)
                 {
                     continue;
@@ -838,11 +831,7 @@ impl ToolExecutor for ToolBox {
                     continue;
                 };
                 gates[index] = Gate::AskEach;
-                if request
-                    .summary
-                    .trim_start_matches("background: ")
-                    .starts_with("could not parse safely:")
-                {
+                if request.summary.starts_with("could not parse safely:") {
                     continue;
                 }
                 requests.push(request);
@@ -1126,7 +1115,6 @@ impl ToolBox {
     ) -> Self {
         Self {
             workspace: None,
-            procs: Arc::default(),
             confine_shell_writes: None,
             auto_decider: None,
             sandbox_available: crate::workspace::shell::write_confinement_available(),
@@ -1213,7 +1201,6 @@ impl ToolBox {
     fn copy(&self, parent: Arc<Self>) -> Self {
         Self {
             workspace: self.workspace.clone(),
-            procs: self.procs.clone(),
             confine_shell_writes: self.confine_shell_writes.clone(),
             auto_decider: self.auto_decider.clone(),
             sandbox_available: self.sandbox_available,
@@ -1428,7 +1415,6 @@ impl ToolBox {
         if let Some(workspace) = workspace {
             toolbox.confine_shell_writes = Some(workspace.root().to_path_buf());
             toolbox.workspace = Some(workspace);
-            toolbox.procs = Arc::default();
         }
         toolbox.require_approval = toolbox.auto_decider.is_some();
         toolbox.approver = None;
@@ -1638,7 +1624,6 @@ impl ToolBox {
                 ],
             ));
             defs.push(def(&spec::SHELL, &["run", "log"]));
-            defs.push(def(&spec::PROC, &["start", "read", "wait", "list", "kill"]));
             defs.push(def(&spec::TASK, &["task"]));
             if self.background.is_some() {
                 defs.push(def(&spec::AGENTS, &["wait", "list", "stop"]));
@@ -1841,8 +1826,7 @@ impl ToolBox {
             let Ok((name, args)) = public_call(name, args) else {
                 continue;
             };
-            if !(name.starts_with("fs_") || matches!(name.as_str(), "shell_run" | "proc_start"))
-                || is_read_only_tool(&name, &args)
+            if !(name.starts_with("fs_") || name == "shell_run") || is_read_only_tool(&name, &args)
             {
                 continue;
             }
@@ -1856,26 +1840,19 @@ impl ToolBox {
                 .root()
                 .to_path_buf();
             let effect = self.effect(&name, &args);
-            let summary = if matches!(request.tool.as_str(), "shell" | "proc") {
+            let summary = if request.tool == "shell" {
                 let args: serde_json::Value =
                     serde_json::from_str(&args).expect("validated arguments");
                 format!("$ {}", args["cmd"].as_str().expect("validated command"))
             } else {
                 request.summary.clone()
             };
-            // Background starts use shell policy, including its hard denies and
-            // configured command allow rules; the approval still names proc.
-            let (policy_tool, policy_action) = if request.tool == "proc" {
-                ("shell", "run")
-            } else {
-                (request.tool.as_str(), request.action.as_str())
-            };
             let class =
-                crate::decider::classify(policy_tool, policy_action, &root, &effect, &summary);
+                crate::decider::classify(&request.tool, &request.action, &root, &effect, &summary);
             request.allow_session = !matches!(class, Class::Destructive | Class::Outside);
             reqs.push(DecisionRequest {
-                tool: policy_tool.to_string(),
-                action: policy_action.to_string(),
+                tool: request.tool.clone(),
+                action: request.action.clone(),
                 summary,
                 task: self.scrubber().scrub(&task).chars().take(2_000).collect(),
                 root,
@@ -1930,10 +1907,7 @@ impl ToolBox {
         conn: Option<&rusqlite::Connection>,
         session_id: &str,
     ) -> PreparedDecision {
-        let unparseable = request
-            .summary
-            .trim_start_matches("background: ")
-            .starts_with("could not parse safely:");
+        let unparseable = request.summary.starts_with("could not parse safely:");
         let hard_deny = answer.by == "rules" && matches!(answer.verdict, Verdict::Deny(_));
         if !hard_deny
             && (matches!(req.class, Class::Destructive | Class::Outside)
@@ -2036,7 +2010,7 @@ impl ToolBox {
         let workspace = self.workspace.as_ref().ok_or_else(|| {
             format!("{tool} needs an agent workspace · switch with /agent <path>")
         })?;
-        let (summary, detail) = if matches!(tool, "shell" | "proc") {
+        let (summary, detail) = if tool == "shell" {
             let cmd = args["cmd"].as_str().expect("validated command");
             let mut summary = match check_command(cmd) {
                 Ok(()) => String::new(),
@@ -2056,9 +2030,6 @@ impl ToolBox {
                 return Err("invalid path: shell cwd must be a directory".to_string());
             }
             let _ = write!(summary, "$ {cmd}");
-            if tool == "proc" {
-                summary = format!("background: {summary}");
-            }
             if cwd != workspace.root() {
                 let _ = write!(summary, "\nin {}", fs_relative(workspace, &cwd));
             }
@@ -2094,10 +2065,8 @@ impl ToolBox {
             }
             (summary, detail)
         };
-        let policy_tool = if tool == "proc" { "shell" } else { tool };
         let command = format!("$ {}", args["cmd"].as_str().unwrap_or_default());
-        let class =
-            crate::decider::classify(policy_tool, action, workspace.root(), &effect, &command);
+        let class = crate::decider::classify(tool, action, workspace.root(), &effect, &command);
         let class = match class {
             Class::WriteInRoot => "write in workspace",
             Class::Exec => "runs a command",
@@ -2183,7 +2152,7 @@ impl ToolBox {
         let mut gate = gate;
         if self.require_approval
             && self.auto_decider.is_some()
-            && (name.starts_with("fs_") || matches!(name, "shell_run" | "proc_start"))
+            && (name.starts_with("fs_") || name == "shell_run")
             && !is_read_only_tool(name, args)
         {
             if !matches!(gate, Gate::Policy(_)) {
@@ -2237,17 +2206,14 @@ impl ToolBox {
             }
         }
         if self.require_approval
-            && (name.starts_with("fs_") || matches!(name, "shell_run" | "proc_start"))
+            && (name.starts_with("fs_") || name == "shell_run")
             && !is_read_only_tool(name, args)
         {
             let request = match self.approval_request(name, args) {
                 Ok(request) => request,
                 Err(error) => return (error, "blocked".to_string()),
             };
-            let unparseable = request
-                .summary
-                .trim_start_matches("background: ")
-                .starts_with("could not parse safely:");
+            let unparseable = request.summary.starts_with("could not parse safely:");
             if gate != Gate::Approved || (unparseable && !allow_unparseable) {
                 let Some(approver) = &self.approver else {
                     return (
@@ -2452,33 +2418,6 @@ impl ToolBox {
                     ),
                     "Requesting a workspace…".to_string(),
                 )
-            }
-            "proc_start" | "proc_read" | "proc_wait" | "proc_list" | "proc_kill" => {
-                match &self.workspace {
-                    None => (
-                        "proc needs an agent workspace · switch with /agent <path>".to_string(),
-                        "blocked".to_string(),
-                    ),
-                    Some(workspace) => (
-                        self.procs
-                            .action(
-                                crate::workspace::procs::Context {
-                                    workspace,
-                                    db_path: self.db_path.as_deref(),
-                                    confinement: self
-                                        .confine_shell_writes
-                                        .as_deref()
-                                        .or_else(|| auto_allowed.then(|| workspace.root())),
-                                    session_id: &self.session_id,
-                                    allow_unparseable,
-                                },
-                                name,
-                                args,
-                            )
-                            .await,
-                        format!("Running {name}…"),
-                    ),
-                }
             }
             "shell_run" | "shell_log" => match &self.workspace {
                 None => (

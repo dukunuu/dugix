@@ -180,7 +180,22 @@ impl UserShell {
             command.env("HOME", home).env("ZDOTDIR", home);
         }
         #[cfg(unix)]
-        command.process_group(0);
+        {
+            use std::os::unix::process::CommandExt;
+
+            // A background process group still sees the parent's controlling
+            // terminal. Interactive zsh can stop on SIGTTOU during job setup.
+            // SAFETY: the post-fork hook only calls setsid and reads errno on failure.
+            unsafe {
+                command.as_std_mut().pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        Err(std::io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    }
+                });
+            }
+        }
         let mut child = command.spawn().map_err(|e| e.to_string())?;
         let group = child.id();
         let result = tokio::time::timeout(timeout, child.wait()).await;
@@ -704,6 +719,29 @@ mod tests {
         assert_eq!(output.stdout, b"alias-ok");
         assert!(home.join("bin/learned").exists());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn zsh_snapshot_also_works_with_a_controlling_terminal() {
+        // Exercise the same snapshot with a real controlling PTY, even in CI.
+        let output = std::process::Command::new("/usr/bin/script")
+            .args(["-q", "/dev/null"])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "usershell::tests::zsh_snapshot_preserves_only_safe_options_and_directory_hooks",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let transcript = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && transcript.contains("1 passed"),
+            "{}\n{}\n{transcript}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]

@@ -488,7 +488,12 @@ async fn no_change_task_removes_worktree_and_auto_ask_is_denied_without_promptin
     ]);
     let approver = Arc::new(Approval::default());
     let mut toolbox = temp.toolbox();
-    toolbox.auto_decider = Some(Arc::new(crate::decider::Chain::new(Vec::new(), Vec::new())));
+    toolbox.auto_decider = Some(Arc::new(crate::decider::Chain::new(
+        Vec::new(),
+        false,
+        false,
+        Vec::new(),
+    )));
     toolbox.approver = Some(approver.clone());
     let (ctx, _) = context(fake.clone(), ChatParams::default());
     let toolbox = Arc::new(toolbox).with_subagents(ctx).unwrap();

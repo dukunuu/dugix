@@ -202,7 +202,7 @@ per panel; pauses off-screen/unfocused, stops after 30min idle. Defaults/last da
 stay visible. __openui_loading.q, __openui_refetching.q, __openui_errors.q expose
 query q's status. Query allow-list (only if advertised and read-only): search,
 fetch_url, files, fs, canvas, connectors and exposed connector tools. Search, files
-search and connectors may cost: user must press Load first. No shell/proc/task/
+search and connectors may cost: user must press Load first. No shell/task/
 batch/media or LLM queries. Mutation(tool,args) runs only via @Run(ref); writes
 always ask approval. Value: {status,data,error}; idle/loading/success/error.
 @Run(query) refetches. Calls are capped, timed out and logged as tool cards.

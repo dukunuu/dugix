@@ -99,7 +99,7 @@ mod tests {
     fn agent_addendum_renders_without_placeholders() {
         let rendered = render(AGENT, &[]);
         assert!(rendered.starts_with("## Agent mode\n"));
-        assert!(rendered.contains("The user approves every change and command."));
+        assert!(rendered.contains("Eligible edits and commands are approved automatically"));
         assert!(AGENT.ends_with('\n'));
         assert!(!AGENT.ends_with("\n\n"));
         assert!(!rendered.contains("{{"));

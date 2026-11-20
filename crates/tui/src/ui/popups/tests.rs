@@ -256,68 +256,6 @@ fn jobs_popup_two_jobs_and_parked_run_snapshot() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn procs_popup_two_processes_snapshot() {
-    use dugix_core::tools::ToolBox;
-    use dugix_core::workspace::Workspace;
-
-    let app = test_app();
-    let root = app.space.root.clone();
-    let mut toolbox = ToolBox::new(
-        std::path::PathBuf::new(),
-        None,
-        None,
-        "auto".into(),
-        vec![],
-        Some(root.join("dugix.db")),
-        None,
-        None,
-    );
-    toolbox.workspace = Some(std::sync::Arc::new(Workspace::open(&root, vec![]).unwrap()));
-    toolbox.procs = std::sync::Arc::clone(&app.procs);
-    for (session, name, line) in [
-        ("", "server", "listening"),
-        ("other", "watcher", "watching"),
-    ] {
-        toolbox.session_id = session.into();
-        let args = serde_json::json!({"action":"start", "cmd":format!("echo {line}; sleep 30"), "name":name, "ready_when":line});
-        let (result, _) = toolbox.run("proc", &args.to_string()).await;
-        assert!(result.contains(" · ready ·"), "{result}");
-    }
-    let screen = render_to_string(120, 30, |f| super::procs::render(f, &app));
-    assert!(screen.contains(" Processes "), "{screen}");
-    let snapshot: Vec<_> = screen
-        .lines()
-        .filter_map(|line| {
-            let (_, body) = line.split_once('│')?;
-            let (body, _) = body.rsplit_once('│')?;
-            let body = body.trim();
-            if body.is_empty() {
-                return None;
-            }
-            Some(if let Some((name, rest)) = body.split_once(" · running ") {
-                let (_, output) = rest.split_once(" · ").unwrap();
-                format!("{name} · running <uptime> · {output}")
-            } else {
-                body.to_string()
-            })
-        })
-        .collect();
-    assert_eq!(
-        snapshot,
-        [
-            "▸ server · running <uptime> · listening",
-            "watcher · running <uptime> · watching",
-            "──────────────────────────────────────────────────────────────────────────────────────────",
-            "Processes stop when dugix exits.",
-        ]
-    );
-    app.procs.shutdown().await;
-    drop(app);
-    std::fs::remove_dir_all(root).unwrap();
-}
-
 fn approval_app(
     tool: &str,
     summary: String,
@@ -2675,6 +2613,7 @@ fn every_popup_renders_at_the_minimum_resize_size_without_panicking() {
         for popup in [
             Popup::Model,
             Popup::Session,
+            Popup::Harpoon,
             Popup::Copy,
             Popup::Key,
             Popup::Settings,
@@ -2688,7 +2627,6 @@ fn every_popup_renders_at_the_minimum_resize_size_without_panicking() {
             Popup::Usage,
             Popup::Jobs,
             Popup::Harness,
-            Popup::Procs,
             Popup::Agents,
             Popup::Login,
             Popup::Local,
@@ -2702,7 +2640,7 @@ fn every_popup_renders_at_the_minimum_resize_size_without_panicking() {
                     "model:20x20,session:20x20,copy:20x20,key:20x20,settings:20x20,space:20x20,\
                      skills:20x20,files:20x20,apps:20x20,\
                      research:20x20,swarm:20x20,usage:20x20,jobs:20x20,harness:20x20,\
-                     procs:20x20,fleet:20x20,login:20x20,local:20x20,help:20x20,connectors:20x20",
+                     harpoon:20x20,fleet:20x20,login:20x20,local:20x20,help:20x20,connectors:20x20",
                 )
                 .unwrap();
             app.popup = popup;

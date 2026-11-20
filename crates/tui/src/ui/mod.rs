@@ -115,6 +115,7 @@ pub fn render(f: &mut Frame, app: &mut AppView) {
 
     match app.popup {
         Popup::Model => popups::model::render(f, app),
+        Popup::Harpoon => popups::harpoon::render(f, app),
         Popup::Session => popups::session::render(f, app),
         Popup::Copy => popups::copy::render(f, app),
         Popup::Key => popups::key::render(f, app),
@@ -132,7 +133,6 @@ pub fn render(f: &mut Frame, app: &mut AppView) {
         Popup::Usage => popups::usage::render(f, app),
         Popup::Jobs => popups::jobs::render(f, app),
         Popup::Harness => popups::harness::render(f, app),
-        Popup::Procs => popups::procs::render(f, app),
         Popup::Login => popups::login::render(f, app),
         Popup::Local => popups::local::render(f, app),
         Popup::Help => popups::help::render(f, app),

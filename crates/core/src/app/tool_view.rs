@@ -284,6 +284,7 @@ pub(super) fn parse(name: &str, args: &str, result: &str) -> Option<ToolView> {
                 }
             }
         }
+        // `proc` is retired, but saved conversations still contain its tool calls.
         "shell" | "proc" => {
             match (tool, action) {
                 ("shell", "run") => {

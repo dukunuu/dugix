@@ -78,10 +78,6 @@ fn assert_improvement(app: &mut App, head: &str) -> PathBuf {
     assert!(app.toolbox.defs().iter().any(|tool| tool.name == "fs"));
     let session = app.session.as_ref().unwrap();
     assert_eq!(app.db.session_workspace(&session.id), Some(root.clone()));
-    assert_eq!(
-        app.db.session_workspace_mode(&session.id).as_deref(),
-        Some("agent")
-    );
     // The mode note comes first: it is how the model learns it is in agent mode.
     assert_eq!(app.messages.len(), 2);
     assert_eq!(app.messages[0].role, "mode");

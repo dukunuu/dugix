@@ -101,6 +101,8 @@ fn main() -> Result<()> {
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
+            #[cfg(target_os = "macos")]
+            Event::NewEvents(tao::event::StartCause::Init) => install_macos_menu(),
             Event::UserEvent(message) => {
                 if matches!(message, Message::Link(LinkMessage::Bye)) {
                     *control_flow = ControlFlow::Exit;
@@ -124,6 +126,51 @@ fn main() -> Result<()> {
             _ => {}
         }
     });
+}
+
+/// Wry relies on `AppKit` menu accelerators for the macOS clipboard shortcuts.
+#[cfg(target_os = "macos")]
+fn install_macos_menu() {
+    use objc2::{MainThreadMarker, sel};
+    use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+    use objc2_foundation::NSString;
+
+    let mtm = MainThreadMarker::new().expect("Studio's event loop is on the main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    let bar = NSMenu::new(mtm);
+    let submenu = |name| {
+        let title = NSString::from_str(name);
+        let menu = NSMenu::new(mtm);
+        menu.setTitle(&title);
+        let item = NSMenuItem::new(mtm);
+        item.setTitle(&title);
+        item.setSubmenu(Some(&menu));
+        bar.addItem(&item);
+        menu
+    };
+    let application = submenu("dugix studio");
+    let edit = submenu("Edit");
+    // SAFETY: These are standard AppKit actions. Leaving the target unset sends
+    // editing actions through the responder chain to the focused webview.
+    unsafe {
+        application.addItemWithTitle_action_keyEquivalent(
+            &NSString::from_str("Quit dugix studio"),
+            Some(sel!(terminate:)),
+            &NSString::from_str("q"),
+        );
+        for (title, action, key) in [
+            ("Cut", sel!(cut:), "x"),
+            ("Copy", sel!(copy:), "c"),
+            ("Paste", sel!(paste:), "v"),
+        ] {
+            edit.addItemWithTitle_action_keyEquivalent(
+                &NSString::from_str(title),
+                Some(action),
+                &NSString::from_str(key),
+            );
+        }
+    }
+    app.setMainMenu(Some(&bar));
 }
 
 /// The link's reader (dugix → studio on stdin, only when attached) and the

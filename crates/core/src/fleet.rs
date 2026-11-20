@@ -1,6 +1,6 @@
-//! The fleet: external agent CLIs (Claude Code, Codex, pi, `OpenCode`) each
-//! running in its own pseudo-terminal, owned by the app and shared across
-//! toolbox refreshes. An agent's screen is kept as a terminal model, so its
+//! The fleet: external coding-agent CLIs in app-owned pseudo-terminals, shared
+//! across toolbox refreshes.
+//! An agent's screen is kept as a terminal model, so its
 //! state can be read off it, a frontend can draw it and type into it, and the
 //! model can read it as text. Agents stop when Dugix exits.
 
@@ -55,6 +55,7 @@ pub enum Kind {
     Codex,
     Pi,
     OpenCode,
+    Agy,
 }
 
 /// Whether an agent started in `dir` gets its own branch and worktree.
@@ -64,8 +65,14 @@ pub fn isolates(dir: &std::path::Path) -> bool {
 }
 
 impl Kind {
-    pub const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::Pi, Self::OpenCode];
-    pub const NAMES: &[&str] = &["claude", "codex", "pi", "opencode"];
+    pub const ALL: [Self; 5] = [
+        Self::Claude,
+        Self::Codex,
+        Self::Pi,
+        Self::OpenCode,
+        Self::Agy,
+    ];
+    pub const NAMES: &[&str] = &["claude", "codex", "pi", "opencode", "agy"];
 
     /// The program's name, which is also what the user and the model call it.
     #[must_use]
@@ -75,6 +82,7 @@ impl Kind {
             Self::Codex => "codex",
             Self::Pi => "pi",
             Self::OpenCode => "opencode",
+            Self::Agy => "agy",
         }
     }
 
@@ -90,8 +98,11 @@ impl Kind {
     pub const fn auto_flags(self) -> &'static [&'static str] {
         match self {
             Self::Claude => &["--permission-mode", "auto"],
-            Self::Codex => &["--sandbox", "workspace-write", "--approve-for-me"],
+            // This selects workspace-write itself and conflicts with --sandbox.
+            Self::Codex => &["--approve-for-me"],
             Self::OpenCode => &["--auto"],
+            // Auto already enables Antigravity's terminal sandbox.
+            Self::Agy => &["--mode=auto"],
             Self::Pi => &[],
         }
     }
@@ -99,14 +110,24 @@ impl Kind {
     /// The interactive CLI on `model` (its default without one), opened on `prompt`.
     fn argv(self, prompt: &str, model: Option<&str>) -> Vec<String> {
         let mut argv = vec![self.name().to_string()];
+        if self == Self::Agy {
+            // Antigravity can default to auto even in the user's checkout.
+            // Use review unless the worktree-only --mode flag overrides it.
+            argv.extend([
+                "--settings".into(),
+                r#"{"agentMode":"","toolPermission":"request-review"}"#.into(),
+            ]);
+        }
         if let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) {
             argv.extend(["--model".to_string(), model.to_string()]);
         }
         if prompt.is_empty() {
             return argv;
         }
-        if self == Self::OpenCode {
-            argv.push("--prompt".into());
+        match self {
+            Self::OpenCode => argv.push("--prompt".into()),
+            Self::Agy => argv.push("--prompt-interactive".into()),
+            _ => {}
         }
         argv.push(prompt.to_string());
         argv
@@ -1075,8 +1096,8 @@ impl Drop for Fleet {
     }
 }
 
-/// The agent's process, set up to run in `cwd`: on its own worktree it
-/// works without asking and builds into the shared target.
+/// The agent's process, set up to run in `cwd`. On its own worktree it uses the
+/// CLI's supervised mode and shares the Cargo target when the sandbox permits it.
 fn command<'a>(
     launch: &'a Launch,
     cwd: &std::path::Path,
@@ -1093,8 +1114,10 @@ fn command<'a>(
     // This terminal is ours, whatever multiplexer Dugix itself runs in.
     command.env_remove("TMUX");
     command.env_remove("TMUX_PANE");
-    // Worktrees share one build directory instead of each growing its own.
+    // Antigravity's sandbox may reject writes to the shared target, which is
+    // outside the worktree. Let Cargo use its normal target for that CLI.
     if let Some(tree) = worktree
+        && program != Kind::Agy.name()
         && std::env::var_os("CARGO_TARGET_DIR").is_none()
     {
         command.env("CARGO_TARGET_DIR", check::target_dir(tree.root()));

@@ -56,6 +56,11 @@ pub const COMMANDS: &[Command] = &[
         aliases: &["sessions", "history", "resume", "continue", "switch"],
     },
     Command {
+        name: "harpoon",
+        desc: "recent chats across spaces and numbered pins",
+        aliases: &["recent"],
+    },
+    Command {
         name: "space",
         desc: "switch spaces",
         aliases: &["spaces", "project", "workspace"],
@@ -222,13 +227,8 @@ pub const COMMANDS: &[Command] = &[
         aliases: &[],
     },
     Command {
-        name: "procs",
-        desc: "background processes started by the agent",
-        aliases: &[],
-    },
-    Command {
         name: "mode",
-        desc: "switch work mode: chat, agent, or auto",
+        desc: "switch between chat and agent mode",
         aliases: &[],
     },
     Command {
@@ -368,6 +368,40 @@ fn parse_memory(args: &str) -> Result<AppCommand, String> {
     Ok(AppCommand::Memory { action })
 }
 
+/// Harpoon uses slots 1–9 as shown to the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum HarpoonAction {
+    Open,
+    Jump(u8),
+    Pin(u8),
+}
+
+fn parse_harpoon(args: &str) -> std::result::Result<AppCommand, String> {
+    let usage = "usage: /harpoon [1–9] or /harpoon pin <1–9>";
+    let mut words = args.split_whitespace();
+    let action = match words.next() {
+        None => HarpoonAction::Open,
+        Some(first) => {
+            let pin = first == "pin";
+            let number = if pin {
+                words.next().ok_or(usage)?
+            } else {
+                first
+            };
+            let slot = number.parse::<u8>().map_err(|_| usage)?;
+            if !(1..=9).contains(&slot) || words.next().is_some() {
+                return Err(usage.into());
+            }
+            if pin {
+                HarpoonAction::Pin(slot)
+            } else {
+                HarpoonAction::Jump(slot)
+            }
+        }
+    };
+    Ok(AppCommand::Harpoon { action })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum AppCommand {
@@ -400,6 +434,9 @@ pub enum AppCommand {
     RefreshPrompt,
     Compact,
     OpenSessionPicker,
+    Harpoon {
+        action: HarpoonAction,
+    },
     OpenSpacePicker,
     OpenModelPicker,
     OpenLogin,
@@ -492,7 +529,6 @@ pub enum AppCommand {
     Memory {
         action: MemoryAction,
     },
-    ToggleAuto,
     SetWorkMode {
         mode: WorkMode,
         root: Option<String>,
@@ -530,7 +566,6 @@ pub enum AppCommand {
     },
     OpenUsage,
     Harness,
-    OpenProcs,
     OpenHelp,
     ArmSkill {
         name: String,
@@ -583,9 +618,8 @@ impl App {
             .map_or((value, ""), |(name, path)| (name, path.trim()));
         let mode = match name {
             "chat" if path.is_empty() => WorkMode::Chat,
-            "agent" => WorkMode::Agent,
-            "auto" => WorkMode::AgentAuto,
-            _ => return Err("usage: /mode chat | /mode agent [path] | /mode auto [path]".into()),
+            "agent" | "auto" => WorkMode::Agent,
+            _ => return Err("usage: /mode chat | /mode agent [path]".into()),
         };
         let root = if !mode.is_agent() {
             None
@@ -611,22 +645,7 @@ impl App {
         let token = cmd.split_whitespace().next().unwrap_or("");
         // Hidden compatibility commands still parse without entering autocomplete.
         if matches!(token, "agent" | "chat" | "auto") {
-            let canonical = token;
-            let rest = |cmd: &str, token: &str| cmd[token.len()..].trim().to_string();
-            return match canonical {
-                "agent" => {
-                    let root = rest(cmd, token);
-                    Ok(AppCommand::SetWorkMode {
-                        mode: WorkMode::Agent,
-                        root: (!root.is_empty()).then_some(root),
-                    })
-                }
-                "chat" => Ok(AppCommand::SetWorkMode {
-                    mode: WorkMode::Chat,
-                    root: None,
-                }),
-                _ => Ok(AppCommand::ToggleAuto),
-            };
+            return self.parse_work_mode(cmd.trim_start());
         }
         // `/fleet <agent> [job]`, `shell`, `send`, `check`, `merge`, `stop` are argument
         // shortcuts, not the aliases that would otherwise open the unified board.
@@ -645,6 +664,7 @@ impl App {
             "compact" => Ok(AppCommand::Compact),
             "refresh" => Ok(AppCommand::RefreshPrompt),
             "session" => Ok(AppCommand::OpenSessionPicker),
+            "harpoon" => parse_harpoon(&rest(cmd, token)),
             "space" => Ok(AppCommand::OpenSpacePicker),
             "model" => Ok(AppCommand::OpenModelPicker),
             "login" => Ok(AppCommand::OpenLogin),
@@ -726,7 +746,6 @@ impl App {
             "job" => Err("usage: /job new".into()),
             "usage" => Ok(AppCommand::OpenUsage),
             "harness" => Ok(AppCommand::Harness),
-            "procs" => Ok(AppCommand::OpenProcs),
             "help" => Ok(AppCommand::OpenHelp),
             other => {
                 if self.skills.iter().any(|s| s.name == other) {
@@ -748,6 +767,7 @@ impl App {
         match cmd {
             AppCommand::Quit
             | AppCommand::OpenSessionPicker
+            | AppCommand::Harpoon { .. }
             | AppCommand::OpenSpacePicker
             | AppCommand::OpenModelPicker
             | AppCommand::OpenLogin
@@ -768,7 +788,6 @@ impl App {
             | AppCommand::OpenImage { .. }
             | AppCommand::OpenUsage
             | AppCommand::OpenJobForm
-            | AppCommand::OpenProcs
             | AppCommand::OpenHelp
             | AppCommand::Watch { topic: None } => {}
             AppCommand::Watch { topic: Some(topic) } => self.repeat_research(&topic),
@@ -901,22 +920,6 @@ impl App {
             },
             AppCommand::Export => {
                 self.export_report()?;
-            }
-            AppCommand::ToggleAuto => {
-                if self.work_mode.is_agent() {
-                    let mode = if self.work_mode == WorkMode::AgentAuto {
-                        WorkMode::Agent
-                    } else {
-                        WorkMode::AgentAuto
-                    };
-                    let root = self
-                        .workspace
-                        .as_ref()
-                        .map(|workspace| workspace.root().to_string_lossy().into_owned());
-                    self.set_work_mode(mode, root.as_deref())?;
-                } else {
-                    self.push_status("/auto needs agent mode · run /agent first");
-                }
             }
             AppCommand::SetWorkMode { mode, root } => {
                 self.set_work_mode(mode, root.as_deref())?;

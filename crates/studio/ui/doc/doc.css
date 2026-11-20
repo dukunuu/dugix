@@ -97,7 +97,7 @@ body.doc-mode { overflow:hidden; background:var(--canvas); }
 .side-action { margin-top:10px; display:flex; align-items:center; gap:8px; width:100%; justify-content:flex-start; padding:8px; border-radius:7px; color:var(--muted); font-size:12.5px; }
 .side-action:hover { color:var(--text); background:var(--raised); }
 /* -- the page ----------------------------------------------------------------------------- */
-.sheet {
+#doc-app .sheet {
   --z:1.2; --pad:56px;
   position:relative; box-sizing:content-box; margin:0 0 140px;
   width:calc(var(--measure, 72) * 1ch); max-width:calc(100% - 2 * var(--pad)); min-width:280px;
@@ -383,7 +383,7 @@ body.dragging-block, body.dragging-block * { cursor:grabbing !important; user-se
 @media (max-width:899px) {
   /* The sidebar floats too, so the page never shrinks under it. */
   .doc-sidebar { position:absolute; z-index:31; top:8px; right:8px; bottom:8px; width:min(340px, calc(100% - 16px)); border:1px solid color-mix(in srgb, var(--hairline) 45%, transparent); border-radius:12px; box-shadow:var(--shadow); }
-  .sheet { --pad:28px; }
+  #doc-app .sheet { --pad:28px; }
 }
 @media (max-width:639px) {
   .wide-only { display:none !important; }
@@ -392,7 +392,7 @@ body.dragging-block, body.dragging-block * { cursor:grabbing !important; user-se
   .doc-title-input { max-width:none; flex:1; }
   .doc-crumbs { flex:1; }
   .top-icon { width:40px; height:40px; }
-  .sheet { --pad:18px; padding-top:32px; }
+  #doc-app .sheet { --pad:18px; padding-top:32px; }
   .doc-sidebar { top:auto; left:0; right:0; bottom:0; width:auto; height:min(70%, 520px); border-radius:16px 16px 0 0; }
 }
 @media (prefers-reduced-motion: reduce) {

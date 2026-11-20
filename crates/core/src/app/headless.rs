@@ -179,10 +179,7 @@ impl App {
 
     /// Run one turn with a bounded wait for its generated session title.
     pub async fn ask_headless(&mut self, prompt: String, opts: TurnOpts) -> Result<AskOutcome> {
-        let result = self.run_turn(prompt, opts).await;
-        std::mem::take(&mut self.procs).shutdown().await;
-        self.refresh_toolbox();
-        let (answer, usage) = result?;
+        let (answer, usage) = self.run_turn(prompt, opts).await?;
 
         if self.title_rx.is_some() {
             let timeout = tokio::time::sleep(std::time::Duration::from_secs(15));
@@ -244,7 +241,6 @@ impl App {
             )
             .await?;
         }
-        self.procs.shutdown().await;
         Ok(())
     }
 

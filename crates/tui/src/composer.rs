@@ -28,12 +28,7 @@ const MODE_CHOICES: &[Command] = &[
     },
     Command {
         name: "mode agent",
-        desc: "work in a directory; ask before changes",
-        aliases: &[],
-    },
-    Command {
-        name: "mode auto",
-        desc: "work in a directory; auto-approve eligible actions",
+        desc: "work in a directory; approve eligible actions automatically",
         aliases: &[],
     },
 ];
@@ -977,6 +972,7 @@ impl AppView {
             }
             AppCommand::Quit => self.should_quit = true,
             AppCommand::OpenSessionPicker => self.open_session_picker()?,
+            AppCommand::Harpoon { action } => crate::ui::popups::harpoon::run(self, action)?,
             AppCommand::OpenSpacePicker => {
                 self.open_space_picker()?;
             }
@@ -1038,13 +1034,6 @@ impl AppView {
                 action: dugix_core::app::MemoryAction::Edit,
             } => self.queue_memory_editor(),
             AppCommand::OpenHelp => self.open_help(),
-            AppCommand::OpenProcs => {
-                self.core.execute(AppCommand::OpenProcs)?;
-                self.procs_output = None;
-                self.procs_kill_confirm = None;
-                self.procs_scroll = 0;
-                self.popup = Popup::Procs;
-            }
             AppCommand::Fleet { action } => crate::ui::popups::fleet::run(self, action)?,
             AppCommand::Harness => {
                 self.core.execute(AppCommand::Harness)?;
@@ -1400,7 +1389,7 @@ mod tests {
                 .iter()
                 .map(Match::name)
                 .collect::<Vec<_>>(),
-            ["mode chat", "mode agent", "mode auto"]
+            ["mode chat", "mode agent"]
         );
         a.set_input("/mode a");
         assert_eq!(a.command_matches()[0].name(), "mode agent");
@@ -1679,21 +1668,16 @@ mod tests {
     }
 
     #[test]
-    fn agent_modes_keep_the_shell_affordances() {
-        for mode in [
-            dugix_core::app::WorkMode::Agent,
-            dugix_core::app::WorkMode::AgentAuto,
-        ] {
-            let mut a = test_app();
-            a.work_mode = mode;
-            a.set_input("!ls");
-            assert!(a.shell_draft());
-            assert!(a.shell_history_mode());
-            a.set_input("");
-            assert!(a.shell_history_mode());
-            a.set_input("hello");
-            assert!(!a.shell_draft());
-            assert!(!a.shell_history_mode());
-        }
+    fn agent_mode_keeps_the_shell_affordances() {
+        let mut a = test_app();
+        a.work_mode = dugix_core::app::WorkMode::Agent;
+        a.set_input("!ls");
+        assert!(a.shell_draft());
+        assert!(a.shell_history_mode());
+        a.set_input("");
+        assert!(a.shell_history_mode());
+        a.set_input("hello");
+        assert!(!a.shell_draft());
+        assert!(!a.shell_history_mode());
     }
 }

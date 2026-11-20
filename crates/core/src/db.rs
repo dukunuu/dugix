@@ -81,6 +81,14 @@ pub struct Session {
     pub research_parent_id: Option<String>,
 }
 
+/// A chat and its owning space, for cross-space navigation lists.
+#[derive(Debug, Clone)]
+pub struct SessionShortcut {
+    pub id: String,
+    pub title: String,
+    pub space: String,
+}
+
 /// Tool-call totals and frequent failure modes in a time window.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessSummary {

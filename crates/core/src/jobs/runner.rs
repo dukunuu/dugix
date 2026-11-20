@@ -9,7 +9,7 @@ use chrono::Utc;
 use tokio::sync::watch;
 
 use super::{Job, JobApprover, JobRun, PARKED, due, tree::Tree};
-use crate::app::{App, AppCommand, WorkMode, headless::TurnOpts};
+use crate::app::{App, AppCommand, headless::TurnOpts};
 
 /// An OS-held lock: process exit releases it, without stale-PID races.
 pub struct DaemonLock {
@@ -141,7 +141,6 @@ async fn execute(
     app.db.save_job_run(run)?;
     let result = iterate(app, job, run, &tree, started + limit, cancelled).await;
     let _ = app.execute(AppCommand::Cancel { task: None });
-    std::mem::take(&mut app.procs).shutdown().await;
     let diff_stat = tree.changes()?;
     if tree.branch.is_some() && !diff_stat.is_empty() {
         writeln!(run.summary, "[diff]\n{diff_stat}")?;
@@ -171,16 +170,8 @@ async fn iterate(
     cancelled: &mut watch::Receiver<bool>,
 ) -> Result<()> {
     let root = &tree.path;
-    let approver = Arc::new(JobApprover::default());
-    app.enter_job_workspace(
-        root,
-        if job.spec.mode == "auto" {
-            WorkMode::AgentAuto
-        } else {
-            WorkMode::Agent
-        },
-        Arc::clone(&approver),
-    )?;
+    let approver = Arc::new(JobApprover::new(job.spec.mode == "auto"));
+    app.enter_job_workspace(root, Arc::clone(&approver))?;
     let mut prompt = job.spec.prompt.clone();
     loop {
         if *cancelled.borrow() {

@@ -72,7 +72,13 @@ export function clipboardController(api) {
   }
 
   /** Copy, cut and paste events count only when the grid has the focus and no cell is being edited. */
-  const ours = e => !api.editor.active && state.sel && (e.target === document.body || api.grid.root.contains(e.target));
+  const ours = e => document.querySelector('#library')?.hidden && !document.querySelector('dialog[open]') &&
+    !api.editor.active && state.sel && (e.target === document.body || api.grid.root.contains(e.target));
+  // WebKit validates native Edit commands before dispatching the actual clipboard events.
+  // The grid has a cell selection, not a DOM text selection, so it must opt in.
+  for (const type of ['beforecut', 'beforecopy', 'beforepaste']) {
+    document.addEventListener(type, e => { if (ours(e)) e.preventDefault(); }, { signal: api.signal });
+  }
   document.addEventListener('copy', e => { if (ours(e)) copy(e, false); }, { signal: api.signal });
   document.addEventListener('cut', e => { if (ours(e)) copy(e, true); }, { signal: api.signal });
   document.addEventListener('paste', e => { if (ours(e)) paste(e); }, { signal: api.signal });

@@ -318,7 +318,7 @@ pub(crate) async fn run_reserved(
     let mut system = ChatMessage::text(
         "system",
         format!(
-            "{}\n\n{environment}\n\n{}\n\nSub-agent capabilities: {}. No task, proc, or user bridge tools are available. Workspace changes stay on a review branch; never try to merge them yourself.",
+            "{}\n\n{environment}\n\n{}\n\nSub-agent capabilities: {}. No task or user bridge tools are available. Workspace changes stay on a review branch; never try to merge them yourself.",
             crate::prompts::render(crate::prompts::SUBAGENT, &[]),
             crate::prompts::render(crate::prompts::AGENT, &[]),
             if writable {

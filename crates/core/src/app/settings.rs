@@ -64,6 +64,7 @@ pub const POPUP_SIZE_MAX: u16 = 100;
 
 pub const POPUP_IDS: [&str; 21] = [
     "model",
+    "harpoon",
     "session",
     "copy",
     "key",
@@ -77,7 +78,6 @@ pub const POPUP_IDS: [&str; 21] = [
     "usage",
     "jobs",
     "harness",
-    "procs",
     "fleet",
     "fleet-term",
     "login",

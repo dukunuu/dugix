@@ -1,11 +1,11 @@
-//! The shared popup pattern, as Jobs, Processes, Sub-agents and Tool health follow it.
+//! The shared popup pattern, as Jobs, Sub-agents and Tool health follow it.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use dugix_core::app::{Popup, SubagentRun, SubagentStatus};
 use dugix_core::jobs::{Job, JobRun, JobSpec};
 
 use super::tests::{render_to_string, test_app};
-use super::{fleet, harness, jobs, procs};
+use super::{fleet, harness, jobs};
 use crate::app_view::AppView;
 
 fn assert_frame(screen: &str, title: &str, count: &str) {
@@ -109,20 +109,6 @@ fn jobs_frame_keeps_counts_above_and_keys_below() {
     let screen = render_to_string(110, 30, |f| jobs::render(f, &app));
     assert_frame(&screen, "Jobs", "2 jobs · 1 parked");
     assert!(screen.contains("Needs approval."), "{screen}");
-    cleanup(app);
-}
-
-#[test]
-fn processes_frame_keeps_counts_above_and_keys_below() {
-    let mut app = test_app();
-    app.settings.hide_hints = false;
-    let screen = render_to_string(110, 30, |f| procs::render(f, &app));
-    assert_frame(&screen, "Processes", "0 running");
-    assert!(screen.contains("No background processes."), "{screen}");
-    assert!(
-        screen.contains("Processes stop when dugix exits."),
-        "{screen}"
-    );
     cleanup(app);
 }
 
@@ -244,75 +230,6 @@ fn jobs_owned_by_another_device_keep_the_read_only_note_and_no_mutating_hints() 
     )
     .unwrap();
     assert!(!app.jobs_popup.confirm_delete);
-    cleanup(app);
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn processes_k_moves_up_and_control_d_confirms_or_cancels_a_kill() {
-    use dugix_core::tools::ToolBox;
-    use dugix_core::workspace::Workspace;
-    use std::sync::Arc;
-
-    let mut app = test_app();
-    app.settings.hide_hints = false;
-    let mut toolbox = ToolBox::new(
-        std::path::PathBuf::new(),
-        None,
-        None,
-        "auto".into(),
-        vec![],
-        Some(app.space.root.join("dugix.db")),
-        None,
-        None,
-    );
-    toolbox.workspace = Some(Arc::new(Workspace::open(&app.space.root, vec![]).unwrap()));
-    toolbox.procs = Arc::clone(&app.procs);
-    for name in ["first", "second"] {
-        let args = serde_json::json!({
-            "action": "start", "cmd": "echo ready; sleep 30", "name": name, "ready_when": "ready",
-        });
-        let (result, _) = toolbox.run("proc", &args.to_string()).await;
-        assert!(result.contains(" · ready ·"), "{result}");
-    }
-    app.popup = Popup::Procs;
-    procs::handle_key(&mut app, KeyCode::Char('j').into()).unwrap();
-    assert_eq!(app.procs_selected, 1);
-    procs::handle_key(&mut app, KeyCode::Char('k').into()).unwrap();
-    assert_eq!(app.procs_selected, 0);
-    assert!(app.procs_kill_confirm.is_none());
-    procs::handle_key(&mut app, KeyCode::Char('k').into()).unwrap();
-    assert!(app.procs_kill_confirm.is_none());
-    assert_eq!(app.procs.running_count(), 2);
-    let rows = app.procs.list("");
-    let id = rows[0].id.clone();
-    let name = rows[0].name.clone();
-    procs::handle_key(&mut app, KeyCode::Enter.into()).unwrap();
-    let screen = render_to_string(110, 30, |f| procs::render(f, &app));
-    assert!(screen.contains(&format!(" {name} output ")), "{screen}");
-    assert!(screen.contains("↑↓ scroll · Esc back"), "{screen}");
-    procs::handle_key(&mut app, KeyCode::Esc.into()).unwrap();
-    assert_eq!(app.popup, Popup::Procs);
-    assert!(app.procs_output.is_none());
-    let kill = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
-    procs::handle_key(&mut app, kill).unwrap();
-    assert_eq!(app.procs_kill_confirm.as_deref(), Some(id.as_str()));
-    let screen = render_to_string(110, 30, |f| procs::render(f, &app));
-    assert!(screen.contains(" Kill process? "), "{screen}");
-    assert!(screen.contains("^D kill · Esc cancel"), "{screen}");
-    assert!(
-        screen.contains(&format!("“{name}” will be stopped.")),
-        "{screen}"
-    );
-    assert_eq!(app.procs.list("")[0].state, "running");
-    procs::handle_key(&mut app, KeyCode::Esc.into()).unwrap();
-    assert_eq!(app.popup, Popup::Procs);
-    assert!(app.procs_kill_confirm.is_none());
-    procs::handle_key(&mut app, kill).unwrap();
-    procs::handle_key(&mut app, kill).unwrap();
-    assert_eq!(app.procs.list("")[0].state, "killed");
-    assert!(app.procs_kill_confirm.is_none());
-    app.procs.shutdown().await;
     cleanup(app);
 }
 

@@ -20,7 +20,7 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Enter", "send"),
             ("Shift/Ctrl+Enter", "new line"),
-            ("Shift+Tab", "cycle chat / agent / agent·auto"),
+            ("Shift+Tab", "switch between chat and agent"),
             ("Esc", "stop the reply, or clear the composer"),
             ("/  @", "command menu · reference a space file"),
             (
@@ -31,10 +31,6 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+Shift+C · Ctrl+V", "copy selection · paste"),
             ("Ctrl+Backspace", "delete the previous word"),
             ("Alt+↑/↓", "recall messages you sent this session"),
-            (
-                "Alt+1…9 / Alt+Shift+1…9",
-                "open pinned chat / pin this chat (in memory)",
-            ),
             ("Ctrl+C", "back out one step; twice to quit"),
         ],
     ),
@@ -78,7 +74,9 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Ctrl+N", "new session"),
             ("Ctrl+Shift+N", "new incognito session"),
-            ("Alt+1–4", "reopen a recent session (start screen)"),
+            ("F3", "recent chats across spaces and Harpoon pins"),
+            ("F3, 1–9", "open a pinned chat"),
+            ("F3, p, 1–9", "pin the current chat for this run"),
             ("^G", "context breakdown"),
             (
                 "^↑",

@@ -85,46 +85,77 @@ async fn codex_refresh_failure_reports_login_hint_and_keeps_stored_credentials()
 }
 
 #[test]
-fn auto_refuses_chat_and_restores_its_device_local_mode() {
+fn agent_restores_workspaces_from_both_legacy_modes() {
     let mut app = app_with_key();
-    app.run_command("auto").unwrap();
     assert_eq!(app.work_mode, WorkMode::Chat);
-    assert!(app.last_status().contains("/agent first"));
     let workspace = test_space().root;
     std::fs::create_dir_all(&workspace).unwrap();
     let session = app
         .db
-        .create_session("auto", "a/one", &app.active_space.id, "chat")
+        .create_session("bound workspace", "a/one", &app.active_space.id, "chat")
         .unwrap();
     app.switch_to_session_by_id(&session.id).unwrap();
     app.run_command(&format!("agent {}", workspace.display()))
         .unwrap();
-    app.run_command("auto").unwrap();
-    assert_eq!(app.work_mode, WorkMode::AgentAuto);
-    assert_eq!(
-        app.db.session_workspace_mode(&session.id).as_deref(),
-        Some("auto")
-    );
-    assert!(app.toolbox.defs().iter().any(|tool| tool.name == "fs"));
-    assert!(app.mode_note_text().contains("## Agent mode"));
-    assert!(
-        app.mode_note_text()
-            .contains("- Mode: agent·auto · workspace ")
-    );
-    app.new_session();
-    app.switch_to_session_by_id(&session.id).unwrap();
-    assert_eq!(app.work_mode, WorkMode::AgentAuto);
-    app.run_command("auto").unwrap();
-    assert_eq!(app.work_mode, WorkMode::Agent);
-    assert_eq!(
-        app.db.session_workspace_mode(&session.id).as_deref(),
-        Some("agent")
-    );
+    for legacy in ["agent", "auto"] {
+        app.db
+            .set_session_workspace_mode(&session.id, legacy)
+            .unwrap();
+        app.new_session();
+        assert_eq!(app.work_mode, WorkMode::Chat);
+        app.switch_to_session_by_id(&session.id).unwrap();
+        assert_eq!(app.work_mode, WorkMode::Agent);
+        assert_eq!(
+            app.workspace.as_ref().unwrap().root(),
+            workspace.canonicalize().unwrap()
+        );
+        assert!(app.toolbox.defs().iter().any(|tool| tool.name == "fs"));
+        assert!(app.mode_note_text().contains("- Mode: agent · workspace "));
+    }
     std::fs::remove_dir_all(workspace).unwrap();
 }
 
+#[test]
+fn resumed_agent_chat_updates_approval_instructions_once_without_rewriting_history() {
+    let mut app = app_with_key();
+    let root = test_space().root;
+    std::fs::create_dir_all(&root).unwrap();
+    let session = app
+        .db
+        .create_session("legacy agent", "a/one", &app.active_space.id, "chat")
+        .unwrap();
+    app.switch_to_session_by_id(&session.id).unwrap();
+    app.run_command(&format!("agent {}", root.display()))
+        .unwrap();
+    let root = root.canonicalize().unwrap();
+    let legacy = "The user approves every change and command.";
+    app.push_note(
+        &session.id,
+        "mode",
+        serde_json::json!({
+            "mode": "agent", "workspace": root, "text": legacy,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    app.switch_to_session_by_id(&session.id).unwrap();
+    app.note_mode_change(&session.id).unwrap();
+    app.note_mode_change(&session.id).unwrap();
+    assert_eq!(app.messages.len(), 2);
+    assert_eq!(
+        App::mode_note_message(&app.messages[0]).as_deref(),
+        Some(legacy)
+    );
+    assert!(
+        App::mode_note_message(&app.messages[1])
+            .unwrap()
+            .contains("approved automatically")
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[tokio::test]
-async fn auto_decisions_use_the_session_created_after_the_toolbox() {
+async fn agent_mode_uses_auto_approvals_for_new_sessions() {
     let mut app = app_with_key();
     let data = app.space.root.clone();
     let workspace = test_space().root;
@@ -132,7 +163,6 @@ async fn auto_decisions_use_the_session_created_after_the_toolbox() {
     app.saved.agent.allow = vec!["fs write approved".into()];
     app.run_command(&format!("agent {}", workspace.display()))
         .unwrap();
-    app.run_command("auto").unwrap();
     assert!(app.session.is_none());
     app.current_model = Some("a/one".into());
     app.send_message("make the approved change".into()).unwrap();
@@ -186,6 +216,7 @@ fn approval_test_app() -> (App, std::path::PathBuf) {
     let workspace = test_space().root;
     std::fs::create_dir_all(&workspace).unwrap();
     app.interactive_approvals = true;
+    app.saved.agent.decider = Some(crate::config::ModelDecider::Rules);
     app.run_command(&format!("agent {}", workspace.display()))
         .unwrap();
     while app.pop_pending_event().is_some() {}
@@ -1195,8 +1226,10 @@ fn agent_is_refused_in_incognito_and_toggling_privacy_drops_workspace_tools() {
 }
 
 #[tokio::test]
-async fn agent_toolbox_reads_but_blocks_mutations_and_chat_hides_workspace_tools() {
+async fn agent_toolbox_reads_but_gates_unapproved_mutations_and_chat_hides_workspace_tools() {
     let mut app = app_with_key();
+    app.saved.agent.decider = Some(crate::config::ModelDecider::Rules);
+    app.saved.agent.safe_exec = false;
     let root = test_space().root;
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("file"), "original\n").unwrap();
@@ -1264,6 +1297,28 @@ fn the_system_prompt_never_names_the_mode_and_the_mode_note_carries_the_agent_pr
     assert!(!note.contains("## Agent mode"));
 }
 
+#[test]
+fn old_mode_notes_point_resumed_sessions_to_fleet_shell() {
+    let mut app = app_with_key();
+    app.ensure_session("old chat", "a/one".into()).unwrap();
+    let id = app.session.as_ref().unwrap().id.clone();
+    let saved = serde_json::json!({
+        "mode": "agent",
+        "workspace": "/project",
+        "text": "## Agent mode\n- Use `proc` to start servers or watchers that keep running.\n- Mode: agent · workspace /project",
+    });
+    app.push_note(&id, "mode", saved.to_string()).unwrap();
+
+    let history = app.build_history();
+    let note = history
+        .iter()
+        .find(|m| m.content.starts_with("## Agent mode"))
+        .unwrap();
+    assert!(note.content.contains("/fleet shell <command>"));
+    assert!(note.content.contains("workspace /project"));
+    assert!(!note.content.contains("`proc`"));
+}
+
 #[tokio::test]
 async fn a_mode_change_is_a_note_at_the_switch_and_keeps_every_earlier_request_byte() {
     let mut app = app_with_key();
@@ -1319,7 +1374,7 @@ async fn a_mode_change_is_a_note_at_the_switch_and_keeps_every_earlier_request_b
 
     // From here every switch is free: same lane, same tools, same bytes.
     let before = wire(&mut app);
-    for command in ["chat", "agent .", "auto", "chat"] {
+    for command in ["chat", "agent .", "chat"] {
         app.run_command(command).unwrap();
     }
     app.send_message("back to talking".into()).unwrap();
@@ -4280,7 +4335,7 @@ fn every_catalog_command_parses() {
 }
 
 #[test]
-fn mode_command_switches_all_three_work_modes_and_keeps_compatibility_commands() {
+fn mode_command_switches_between_chat_and_agent_with_legacy_aliases() {
     let mut a = app_with_key();
     let root = std::env::temp_dir().join(format!("dugix-mode-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
@@ -4301,7 +4356,7 @@ fn mode_command_switches_all_three_work_modes_and_keeps_compatibility_commands()
     assert_eq!(
         a.parse_command("mode auto").unwrap(),
         AppCommand::SetWorkMode {
-            mode: WorkMode::AgentAuto,
+            mode: WorkMode::Agent,
             root: Some(root.canonicalize().unwrap().display().to_string())
         }
     );
@@ -4329,7 +4384,10 @@ fn mode_command_switches_all_three_work_modes_and_keeps_compatibility_commands()
             ..
         }
     ));
-    assert_eq!(a.parse_command("auto").unwrap(), AppCommand::ToggleAuto);
+    assert_eq!(
+        a.parse_command("auto").unwrap(),
+        a.parse_command("agent").unwrap()
+    );
 
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -4469,6 +4527,20 @@ fn parse_command_maps_the_slash_catalog_into_the_seam() {
         );
     }
     assert!(a.parse_command("nosuchcommand").is_err());
+    for (command, action) in [
+        ("harpoon", super::HarpoonAction::Open),
+        ("recent", super::HarpoonAction::Open),
+        ("harpoon 2", super::HarpoonAction::Jump(2)),
+        ("harpoon pin 9", super::HarpoonAction::Pin(9)),
+    ] {
+        assert_eq!(
+            a.parse_command(command).unwrap(),
+            AppCommand::Harpoon { action }
+        );
+    }
+    for command in ["harpoon 0", "harpoon 10", "harpoon pin", "harpoon pin 2 3"] {
+        assert!(a.parse_command(command).is_err(), "{command}");
+    }
     assert_eq!(
         a.parse_command("history").unwrap(),
         AppCommand::OpenSessionPicker

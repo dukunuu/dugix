@@ -7,10 +7,18 @@ use uuid::Uuid;
 
 use super::{
     DEFAULT_SPACE, Db, DecisionRow, FailureRow, HarnessSummary, Message, ModelPref, Persona,
-    Session, Space, stage_content,
+    Session, SessionShortcut, Space, stage_content,
 };
 #[cfg(test)]
 use super::{add_session_sources, search_session_sources};
+
+fn session_shortcut(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionShortcut> {
+    Ok(SessionShortcut {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        space: row.get(2)?,
+    })
+}
 
 impl Db {
     /// Summarize tool calls since a UTC RFC3339 cutoff, with at most 50 failure
@@ -444,6 +452,40 @@ impl Db {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Most recently updated chats across all spaces, without loading their transcripts.
+    pub fn recent_session_shortcuts(&self, limit: u32) -> Result<Vec<SessionShortcut>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.title, p.name FROM sessions s JOIN spaces p ON p.id = s.space_id
+             ORDER BY s.updated_at DESC, s.rowid DESC LIMIT ?1",
+        )?;
+        Ok(stmt
+            .query_map([limit], session_shortcut)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Current label of a pinned chat, or `None` if the chat was deleted.
+    pub fn session_shortcut(&self, id: &str) -> Result<Option<SessionShortcut>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT s.id, s.title, p.name FROM sessions s JOIN spaces p ON p.id = s.space_id
+             WHERE s.id = ?1",
+                [id],
+                session_shortcut,
+            )
+            .optional()?)
+    }
+
+    /// The space a saved chat belongs to.
+    pub(crate) fn space_for_session(&self, id: &str) -> Result<Option<Space>> {
+        Ok(self.conn.query_row(
+            "SELECT p.id, p.name, p.created_at FROM spaces p JOIN sessions s ON s.space_id = p.id
+             WHERE s.id = ?1",
+            [id],
+            |row| Ok(Space { id: row.get(0)?, name: row.get(1)?, created_at: row.get(2)? }),
+        ).optional()?)
     }
 
     /// The most recently updated session across all spaces, with its space id.

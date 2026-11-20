@@ -85,7 +85,7 @@ pub use chat::{
     user_command_outcome, user_command_outcome_label,
 };
 pub use commands::{
-    AppCommand, COMMANDS, Command, Match, MemoryAction, command_score, fuzzy_score,
+    AppCommand, COMMANDS, Command, HarpoonAction, Match, MemoryAction, command_score, fuzzy_score,
 };
 pub use files::ConvertUpdate;
 pub use fleet::FleetAction;
@@ -117,14 +117,9 @@ impl Approver for EvalApprover {
             if req.tool == "fs" {
                 return Decision::Allow;
             }
-            if matches!(
-                (req.tool.as_str(), req.action.as_str()),
-                ("shell", "run") | ("proc", "start")
-            ) && let Some(summary) = req
-                .summary
-                .strip_prefix("background: ")
-                .unwrap_or(&req.summary)
-                .strip_prefix("$ ")
+            if req.tool == "shell"
+                && req.action == "run"
+                && let Some(summary) = req.summary.strip_prefix("$ ")
             {
                 // The toolbox adds a cwd annotation outside the command text being authorized.
                 let command = summary.rsplit_once("\nin ").map_or(summary, |(cmd, _)| cmd);
@@ -301,6 +296,7 @@ pub enum Popup {
     None,
     Model,
     Session,
+    Harpoon,
     Key,
     Settings,
     Copy,
@@ -318,7 +314,6 @@ pub enum Popup {
     Agents,
     Usage,
     Harness,
-    Procs,
     Jobs,
     Login,
     Local,
@@ -396,21 +391,13 @@ pub struct ContextBreakdown {
 #[derive(Debug, PartialEq, Eq, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum WorkMode {
     Chat,
+    #[serde(alias = "AgentAuto")]
     Agent,
-    AgentAuto,
 }
 
 impl WorkMode {
     pub fn is_agent(self) -> bool {
         self != Self::Chat
-    }
-
-    pub(super) fn binding_mode(self) -> &'static str {
-        if self == Self::AgentAuto {
-            "auto"
-        } else {
-            "agent"
-        }
     }
 }
 
@@ -984,7 +971,6 @@ pub struct App {
     pub turn_usage: HashMap<ChatTaskId, TurnTally>,
     pub toolbox: std::sync::Arc<dyn crate::tools::ToolExecutor>,
     image_fetcher: Arc<crate::remote_image::Fetcher>,
-    pub procs: Arc<crate::workspace::procs::Procs>,
     /// Background `task` runs, which outlive the turn that started them.
     pub background: Arc<crate::subagent::Background>,
     background_rx: mpsc::UnboundedReceiver<crate::subagent::BackgroundMsg>,
@@ -1117,7 +1103,6 @@ impl App {
             turn_usage: HashMap::new(),
             toolbox,
             image_fetcher,
-            procs: Arc::default(),
             background,
             background_rx,
             background_agents: std::collections::HashSet::new(),
@@ -1239,7 +1224,6 @@ impl App {
     pub(crate) fn enter_job_workspace(
         &mut self,
         root: &std::path::Path,
-        mode: WorkMode,
         approver: Arc<crate::jobs::JobApprover>,
     ) -> Result<()> {
         let root = root.canonicalize()?;
@@ -1257,7 +1241,7 @@ impl App {
         workspace.resolve(".", crate::workspace::Access::Read)?;
         self.reset_user_command_dir();
         self.workspace = Some(Arc::new(workspace));
-        self.work_mode = mode;
+        self.work_mode = WorkMode::Agent;
         self.approvals.job_approver = Some(approver);
         self.refresh_toolbox();
         Ok(())
@@ -1437,10 +1421,6 @@ impl App {
                     .filter(|_| mode.is_agent())
                     .map(|workspace| workspace.root()),
             )?;
-            if mode.is_agent() {
-                self.db
-                    .set_session_workspace_mode(&session.id, mode.binding_mode())?;
-            }
         }
         self.reset_user_command_dir();
         self.work_mode = mode;
@@ -1451,12 +1431,7 @@ impl App {
         self.refresh_toolbox();
         self.push_status(if mode.is_agent() {
             format!(
-                "{} mode · workspace {}",
-                if mode == WorkMode::AgentAuto {
-                    "agent·auto"
-                } else {
-                    "agent"
-                },
+                "agent mode · workspace {}",
                 self.workspace
                     .as_ref()
                     .expect("opened workspace")
@@ -1612,7 +1587,14 @@ impl App {
         self.decision_context = Arc::default();
         toolbox.decision_context = self.decision_context.clone();
         toolbox.decision_scrubber = crate::trace::Scrubber::new(self.saved_secrets());
-        if self.work_mode == WorkMode::AgentAuto {
+        if self.work_mode.is_agent()
+            && self.approvals.eval_approver.is_none()
+            && self
+                .approvals
+                .job_approver
+                .as_ref()
+                .is_none_or(|job| job.auto_approve())
+        {
             let context = ModelContext {
                 session: self.decision_context.clone(),
                 recent_steps: toolbox.decision_steps.clone(),
@@ -1645,6 +1627,8 @@ impl App {
             };
             toolbox.auto_decider = Some(Arc::new(Chain::new(
                 self.saved.agent.allow.clone(),
+                self.saved.agent.safe_exec,
+                self.saved.agent.workspace_writes,
                 following,
             )));
         }
@@ -1777,7 +1761,6 @@ impl App {
                 .unwrap_or_default()
         );
         toolbox.offer_workspace_tools = self.offers_workspace_tools();
-        toolbox.procs = Arc::clone(&self.procs);
         toolbox.background =
             (self.detached_agents && !self.incognito).then(|| Arc::clone(&self.background));
         toolbox.fleet = self.detached_agents.then(|| Arc::clone(&self.fleet));
@@ -2583,7 +2566,7 @@ mod model_decider_tests {
         app.saved
             .set_key(BackendTag::OpenRouter, "mock-decider-key".into());
         app.backends.set(BackendTag::OpenRouter, provider);
-        app.work_mode = WorkMode::AgentAuto;
+        app.work_mode = WorkMode::Agent;
         app.incognito = true;
         app.workspace = Some(Arc::new(
             crate::workspace::Workspace::open(&root, Vec::new()).unwrap(),
@@ -2631,7 +2614,7 @@ mod model_decider_tests {
             model.backend = BackendTag::Local;
         }
         app.current_model = Some("local:session".into());
-        app.work_mode = WorkMode::AgentAuto;
+        app.work_mode = WorkMode::Agent;
         app.incognito = true;
         app.workspace = Some(Arc::new(
             crate::workspace::Workspace::open(&root, Vec::new()).unwrap(),

@@ -453,6 +453,68 @@ async fn auto_flags_apply_only_on_its_own_worktree() {
     fleet.shutdown();
 }
 
+#[test]
+fn codex_worktree_launch_uses_the_standalone_auto_flag() {
+    let repo = Repo::new();
+    let (tree, cwd) = Worktree::create(&repo.0, "codex-auto").unwrap();
+    let launch = Launch::agent(Kind::Codex, "fix it", Some("test-model"), repo.0.clone());
+    let (_, command) = command(&launch, &cwd, Some(&tree)).unwrap();
+    assert_eq!(
+        command.get_argv(),
+        &[
+            "codex",
+            "--approve-for-me",
+            "--model",
+            "test-model",
+            "fix it"
+        ]
+    );
+}
+
+#[test]
+fn agy_launches_interactively_and_only_enables_auto_on_its_worktree() {
+    let repo = Repo::new();
+    let (tree, cwd) = Worktree::create(&repo.0, "agy-auto").unwrap();
+    let kind = Kind::parse("agy").expect("Antigravity is a built-in Fleet CLI");
+    assert!(Kind::NAMES.contains(&"agy"));
+    let launch = Launch::agent(
+        kind,
+        "fix it\nthen test",
+        Some("test-model"),
+        repo.0.clone(),
+    );
+    let (_, isolated) = command(&launch, &cwd, Some(&tree)).unwrap();
+    let (_, in_place) = command(&launch, &repo.0, None).unwrap();
+    let review_settings = r#"{"agentMode":"","toolPermission":"request-review"}"#;
+    assert_eq!(
+        isolated.get_argv(),
+        &[
+            "agy",
+            "--mode=auto",
+            "--settings",
+            review_settings,
+            "--model",
+            "test-model",
+            "--prompt-interactive",
+            "fix it\nthen test",
+        ]
+    );
+    assert_eq!(
+        in_place.get_argv(),
+        &[
+            "agy",
+            "--settings",
+            review_settings,
+            "--model",
+            "test-model",
+            "--prompt-interactive",
+            "fix it\nthen test",
+        ]
+    );
+    let blank = Launch::agent(kind, "", None, repo.0.clone());
+    assert_eq!(blank.argv, ["agy", "--settings", review_settings]);
+}
+
 #[tokio::test]
 async fn waiting_holds_through_a_blocked_agent_until_the_user_answers() {
     let (fleet, _events) = Fleet::new();

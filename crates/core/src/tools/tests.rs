@@ -94,6 +94,8 @@ async fn auto_records_reported_wave_cost_only_on_the_first_row_and_never_in_inco
         };
         toolbox.auto_decider = Some(Arc::new(Chain::new(
             vec!["fs write src/**".into()],
+            false,
+            false,
             vec![model],
         )));
         let calls = ["src/rule.rs", "one.rs", "two.rs"].map(|path| {
@@ -134,7 +136,12 @@ async fn auto_records_reported_wave_cost_only_on_the_first_row_and_never_in_inco
 async fn auto_rules_allow_writes_without_prompts_but_plain_agent_still_asks() {
     let (mut toolbox, dir) = fs_toolbox();
     toolbox.require_approval = true;
-    toolbox.auto_decider = Some(Arc::new(Chain::new(vec!["fs write src/**".into()], vec![])));
+    toolbox.auto_decider = Some(Arc::new(Chain::new(
+        vec!["fs write src/**".into()],
+        false,
+        false,
+        vec![],
+    )));
     let approver = FakeApprover::new(Decision::Deny);
     toolbox.approver = Some(approver.clone());
     let args = r#"{"action":"write","path":"src/new.rs","content":"new"}"#;
@@ -163,7 +170,12 @@ async fn auto_decides_a_wave_once_and_logs_scrubbed_answers() {
     let evidence = Arc::new(EvidenceDecider {
         calls: std::sync::atomic::AtomicUsize::new(0),
     });
-    toolbox.auto_decider = Some(Arc::new(Chain::new(vec![], vec![evidence.clone()])));
+    toolbox.auto_decider = Some(Arc::new(Chain::new(
+        vec![],
+        false,
+        false,
+        vec![evidence.clone()],
+    )));
     let approver = WaveApprover::new(WaveDecision::AllowAll, Decision::Deny);
     toolbox.approver = Some(approver.clone());
     let calls = vec![
@@ -217,7 +229,12 @@ async fn auto_single_prompt_shows_evidence_without_a_sandbox() {
     let evidence = Arc::new(EvidenceDecider {
         calls: std::sync::atomic::AtomicUsize::new(0),
     });
-    toolbox.auto_decider = Some(Arc::new(Chain::new(vec![], vec![evidence.clone()])));
+    toolbox.auto_decider = Some(Arc::new(Chain::new(
+        vec![],
+        false,
+        false,
+        vec![evidence.clone()],
+    )));
     let approver = FakeApprover::new(Decision::Deny);
     toolbox.approver = Some(approver.clone());
     let (result, _) = toolbox
@@ -246,12 +263,59 @@ async fn auto_single_prompt_shows_evidence_without_a_sandbox() {
 }
 
 #[tokio::test]
+async fn auto_safe_exec_and_workspace_writes_run_without_prompting() {
+    let (mut toolbox, dir) = fs_toolbox();
+    toolbox.require_approval = true;
+    toolbox.auto_decider = Some(Arc::new(Chain::new(vec![], true, true, vec![])));
+    let approver = FakeApprover::new(Decision::Deny);
+    toolbox.approver = Some(approver.clone());
+    // Safe read-only commands run with no approval request.
+    let (result, _) = toolbox.run("shell", r#"{"action":"run","cmd":"ls"}"#).await;
+    assert!(!result.starts_with("denied"), "{result}");
+    // Workspace writes are auto-approved when workspace_writes is on.
+    let (result, _) = toolbox
+        .run(
+            "fs",
+            r#"{"action":"write","path":"note.txt","content":"hi\n"}"#,
+        )
+        .await;
+    assert!(!result.starts_with("denied"), "{result}");
+    assert!(
+        toolbox
+            .workspace
+            .as_ref()
+            .unwrap()
+            .root()
+            .join("note.txt")
+            .exists()
+    );
+    // Destructive, outside and chained commands still ask.
+    for cmd in ["rm -rf x", "git push", "ls && rm -rf x", "ls | sh"] {
+        let (result, _) = toolbox
+            .run("shell", &json!({"action":"run","cmd":cmd}).to_string())
+            .await;
+        assert!(result.starts_with("denied by the user"), "{cmd}: {result}");
+    }
+    let requests = approver.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4, "{requests:?}");
+    // Destructive and outside-workspace commands can never be remembered for the session.
+    for req in &*requests {
+        if req.summary.contains("rm -rf") || req.summary.contains("git push") {
+            assert!(!req.allow_session, "{:?}", req.summary);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn auto_allowlisted_shell_prompts_when_confinement_is_unavailable() {
     let (mut toolbox, dir) = fs_toolbox();
     toolbox.require_approval = true;
     toolbox.sandbox_available = false;
     toolbox.auto_decider = Some(Arc::new(Chain::new(
         vec!["shell cargo test*".into()],
+        false,
+        false,
         vec![],
     )));
     let approver = FakeApprover::new(Decision::Deny);
@@ -273,7 +337,12 @@ async fn auto_shell_policy_denies_downloads_and_records_prompt_denials() {
     toolbox.require_approval = true;
     toolbox.record_events = true;
     *toolbox.decision_context.lock().unwrap() = ("session".into(), "task".into());
-    toolbox.auto_decider = Some(Arc::new(Chain::new(vec!["shell *".into()], vec![])));
+    toolbox.auto_decider = Some(Arc::new(Chain::new(
+        vec!["shell *".into()],
+        false,
+        false,
+        vec![],
+    )));
     let approver = FakeApprover::new(Decision::Deny);
     toolbox.approver = Some(approver.clone());
     let (result, _) = toolbox
@@ -305,7 +374,12 @@ async fn auto_shell_policy_denies_downloads_and_records_prompt_denials() {
 async fn auto_destructive_commands_always_prompt_and_cannot_be_remembered() {
     let (mut toolbox, dir) = fs_toolbox();
     toolbox.require_approval = true;
-    toolbox.auto_decider = Some(Arc::new(Chain::new(vec!["shell *".into()], vec![])));
+    toolbox.auto_decider = Some(Arc::new(Chain::new(
+        vec!["shell *".into()],
+        false,
+        false,
+        vec![],
+    )));
     let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     toolbox.approver = Some(Arc::new(crate::app::ChannelApprover::new(sender)));
     for _ in 0..2 {
@@ -333,6 +407,8 @@ async fn auto_allowlisted_shell_runs_confined_but_user_approved_shell_is_unconfi
     toolbox.require_approval = true;
     toolbox.auto_decider = Some(Arc::new(Chain::new(
         vec!["shell sh check.sh".into()],
+        false,
+        false,
         vec![],
     )));
     let approver = FakeApprover::new(Decision::Allow);
@@ -486,17 +562,15 @@ async fn approval_classes_describe_edits_and_command_risk() {
         ("rm -rf x", "destructive"),
         ("git push", "reaches outside"),
     ] {
-        for name in ["shell_run", "proc_start"] {
-            let args = json!({"cmd":cmd}).to_string();
-            assert_eq!(
-                toolbox
-                    .approval_request(name, &args)
-                    .unwrap()
-                    .class
-                    .as_deref(),
-                Some(class)
-            );
-        }
+        let args = json!({"cmd":cmd}).to_string();
+        assert_eq!(
+            toolbox
+                .approval_request("shell_run", &args)
+                .unwrap()
+                .class
+                .as_deref(),
+            Some(class)
+        );
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -4376,6 +4450,17 @@ async fn removed_ui_tools_are_neither_advertised_nor_executable() {
             assert_eq!(result, format!("unknown tool: {name}"));
         }
     }
+}
+
+#[tokio::test]
+async fn retired_proc_tool_is_not_advertised_or_executable() {
+    let (toolbox, dir) = fs_toolbox();
+    let names = tool_names(&toolbox);
+    assert!(names.iter().any(|name| name == "shell"));
+    assert!(!names.iter().any(|name| name == "proc"));
+    let (result, _) = toolbox.run("proc", r#"{"action":"list"}"#).await;
+    assert_eq!(result, "unknown tool: proc");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]

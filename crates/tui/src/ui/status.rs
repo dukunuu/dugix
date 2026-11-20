@@ -20,7 +20,7 @@ use super::{humanize, popups};
 use crate::app_view::AppView;
 
 #[cfg(test)]
-mod auto_mode_tests {
+mod agent_mode_tests {
     use super::*;
     use dugix_core::app::{App, WorkMode};
     use dugix_core::db::Db;
@@ -29,7 +29,7 @@ mod auto_mode_tests {
     use ratatui::backend::TestBackend;
 
     #[test]
-    fn auto_badge_visibly_reports_unavailable_confinement() {
+    fn agent_badge_visibly_reports_unavailable_confinement() {
         let root = std::env::temp_dir().join(format!("dugix-auto-status-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let mut app = AppView::new(App::new(
@@ -42,9 +42,8 @@ mod auto_mode_tests {
         app.workspace = Some(std::sync::Arc::new(
             dugix_core::workspace::Workspace::open(&root, vec![]).unwrap(),
         ));
-        app.work_mode = WorkMode::AgentAuto;
-        for (available, expected) in [(true, "agent·auto ·"), (false, "agent·auto (no sandbox) ·")]
-        {
+        app.work_mode = WorkMode::Agent;
+        for (available, expected) in [(true, "agent ·"), (false, "agent (no sandbox) ·")] {
             app.auto_sandbox_available = available;
             let mut terminal = Terminal::new(TestBackend::new(180, 1)).unwrap();
             terminal
@@ -114,14 +113,10 @@ pub(super) fn render_status(f: &mut Frame, app: &AppView, area: Rect) {
                 root.chars().skip(len - max_root + 1).collect::<String>()
             );
         }
-        let mode = if app.work_mode == dugix_core::app::WorkMode::AgentAuto {
-            if app.auto_sandbox_available {
-                "agent·auto"
-            } else {
-                "agent·auto (no sandbox)"
-            }
-        } else {
+        let mode = if app.auto_sandbox_available {
             "agent"
+        } else {
+            "agent (no sandbox)"
         };
         tags.push(format!("{} {mode} · {root}", glyph::TOOL));
     }
@@ -152,12 +147,6 @@ pub(super) fn render_status(f: &mut Frame, app: &AppView, area: Rect) {
     for tag in tags {
         left.push(sep());
         left.push(Span::styled(tag, Style::default().fg(theme.accent2)));
-    }
-
-    let procs = app.procs.running_count();
-    if procs > 0 {
-        left.push(sep());
-        left.push(Span::styled(format!("{procs} procs"), dim));
     }
 
     let agents = app.fleet.live();

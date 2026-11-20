@@ -14,11 +14,11 @@ use crate::prompts;
 /// The mode and workspace a `mode` row recorded.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ModeNote {
-    /// `chat`, `agent` or `agent·auto`.
+    /// `chat` or `agent`; older rows may still say `agent·auto`.
     pub mode: String,
     pub workspace: Option<String>,
     /// What the model is sent for this row, kept so a replay is byte-identical
-    /// even after the bundled agent prompt changes.
+    /// even after the bundled agent prompt changes, except when a tool is retired.
     pub text: String,
 }
 
@@ -47,7 +47,6 @@ fn mode_name(mode: WorkMode) -> &'static str {
     match mode {
         WorkMode::Chat => "chat",
         WorkMode::Agent => "agent",
-        WorkMode::AgentAuto => "agent·auto",
     }
 }
 
@@ -69,7 +68,7 @@ impl App {
     #[must_use]
     pub fn mode_note_text(&self) -> String {
         let Some(line) = self.mode_line() else {
-            return "[The user switched this conversation to chat mode. Agent mode is off and there is no workspace: fs, shell, proc, task and agents refuse until the user turns it on again with /agent <path>. The agent-mode instructions above no longer apply.]".to_string();
+            return "[The user switched this conversation to chat mode. Agent mode is off and there is no workspace: fs, shell, task and agents refuse until the user turns it on again with /agent <path>. The agent-mode instructions above no longer apply.]".to_string();
         };
         let mut text = format!(
             "[The user switched this conversation to agent mode. These instructions apply until the mode changes again.]\n\n{}\n{line}",
@@ -91,7 +90,19 @@ impl App {
             .find_map(|message| ModeNote::from_row(&message.content))
             .map_or_else(
                 || ("chat".to_string(), None),
-                |note| (note.mode, note.workspace),
+                |note| {
+                    // Replay old notes unchanged, but append updated instructions on resume.
+                    let mode = if note.mode == "agent"
+                        && note
+                            .text
+                            .contains("The user approves every change and command.")
+                    {
+                        "legacy-agent".into()
+                    } else {
+                        note.mode
+                    };
+                    (mode, note.workspace)
+                },
             )
     }
 
@@ -118,6 +129,31 @@ impl App {
 
     /// The message a `mode` row is replayed as.
     pub(super) fn mode_note_message(row: &Message) -> Option<String> {
-        ModeNote::from_row(&row.content).map(|note| note.text)
+        let mut note = ModeNote::from_row(&row.content)?;
+        // Old notes can direct resumed sessions to a tool that no longer exists.
+        if note
+            .text
+            .contains("- Use `proc` to start servers or watchers")
+        {
+            note.text = note
+                .text
+                .lines()
+                .map(|line| {
+                    if line.starts_with("- Use `proc` to start servers or watchers") {
+                        "- Use `shell` for commands that finish. In the terminal UI, the user can start a server or watcher in `/fleet shell <command>`. Do not detach it through the `shell` tool."
+                    } else {
+                        line
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        if note.mode == "chat" {
+            note.text = note.text.replace(
+                "fs, shell, proc, task and agents refuse",
+                "fs, shell, task and agents refuse",
+            );
+        }
+        Some(note.text)
     }
 }

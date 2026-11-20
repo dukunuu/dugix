@@ -186,14 +186,14 @@ pub(super) mod unix {
         )?)
     }
 
-    pub(crate) struct Spawned {
+    struct Spawned {
         pub child: tokio::process::Child,
         pub group: ProcessGroup,
         pub path: PathBuf,
         pub sandbox_note: &'static str,
     }
 
-    pub(crate) fn spawn(
+    fn spawn(
         cmd: &str,
         cwd: &Path,
         confinement: Option<&Path>,
@@ -228,7 +228,7 @@ pub(super) mod unix {
         }))
     }
 
-    pub(crate) fn runs_dir(db_path: Option<&Path>) -> PathBuf {
+    fn runs_dir(db_path: Option<&Path>) -> PathBuf {
         db_path.map_or_else(
             || std::env::temp_dir().join("dugix-runs"),
             |path| path.parent().unwrap_or(Path::new(".")).join("runs"),
@@ -398,26 +398,15 @@ pub(super) mod unix {
         }
     }
 
-    pub(crate) struct ProcessGroup(libc::pid_t);
+    struct ProcessGroup(libc::pid_t);
 
     impl ProcessGroup {
-        pub(crate) fn terminate(&self) {
-            if self.0 != 0 {
-                // SAFETY: this is the session/group created by our child.
-                unsafe { libc::kill(-self.0, libc::SIGTERM) };
-            }
-        }
-
-        pub(crate) fn kill(&self) {
+        fn kill(&self) {
             if self.0 != 0 {
                 // SAFETY: the positive pid came from our child, which made itself
                 // session/group leader before exec. Negating it targets that group.
                 unsafe { libc::kill(-self.0, libc::SIGKILL) };
             }
-        }
-
-        pub(crate) fn disarm(&mut self) {
-            self.0 = 0;
         }
     }
 

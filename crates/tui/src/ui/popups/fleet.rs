@@ -515,7 +515,7 @@ fn render_launcher(f: &mut Frame, app: &AppView, launcher: &Launcher) {
         )
     } else {
         let place = if launcher.isolate {
-            "on its own branch and worktree when this is a git repository, working without asking in its CLI's safe auto mode; its edits stay apart from yours until you review them with d and merge with m"
+            "on its own branch and worktree when this is a git repository, using its CLI's auto mode for routine work; its edits stay apart from yours until you review them with d and merge with m"
         } else {
             "directly in your tree, asking before it acts, where its edits land as it makes them"
         };
@@ -1438,7 +1438,7 @@ mod tests {
         open(&mut app, Section::Fleet);
         let form = screen(&app, 110, 30);
         assert!(
-            form.contains("New agent") && form.contains("opencode"),
+            form.contains("New agent") && form.contains("opencode") && form.contains("agy"),
             "{form}"
         );
         assert!(form.contains("Opens claude in its own terminal"), "{form}");

@@ -119,7 +119,7 @@ impl Scrubber {
         while val_start > 0 && bearer_char(bytes[val_start - 1]) {
             val_start -= 1;
         }
-        if val_start >= 7 && text[val_start - 7..val_start].eq_ignore_ascii_case("Bearer ") {
+        if val_start >= 7 && bytes[val_start - 7..val_start].eq_ignore_ascii_case(b"Bearer ") {
             let bearer_start = val_start - 7;
             if bearer_start == 0 || !key_char(bytes[bearer_start - 1]) {
                 cutoff = cutoff.min(val_start);
@@ -324,5 +324,7 @@ mod tests {
         );
         // Ordinary streamed output is untouched.
         assert_eq!(scrubber.scrub_live("hello world\n"), "hello world\n");
+        // The candidate Bearer prefix can start inside a multibyte character.
+        assert_eq!(scrubber.scrub_live("😀é中 ABC"), "😀é中 ABC");
     }
 }

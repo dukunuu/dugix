@@ -143,7 +143,7 @@ fn push_recent(lines: &mut Vec<Line<'static>>, app: &AppView, area: Rect) -> Vec
             let inner_w = area.width.min(WELCOME_MAX).saturating_sub(4) as usize;
             let row_w = inner_w.min(60);
             rule_line(lines, "recent", row_w, &app.theme);
-            for (i, s) in recent.iter().enumerate() {
+            for s in recent {
                 let when = super::fmt_created(&s.created_at);
                 let title_w = row_w.saturating_sub(4 + crate::ui::style::width(&when));
                 let title = crate::ui::popups::chrome::truncate(&s.title, title_w);
@@ -151,7 +151,7 @@ fn push_recent(lines: &mut Vec<Line<'static>>, app: &AppView, area: Rect) -> Vec
                 recent_rows.push((lines.len(), s.id.clone()));
                 lines.push(Line::from(vec![
                     Span::styled(
-                        format!("{} ", i + 1),
+                        "· ",
                         Style::default()
                             .fg(app.theme.accent)
                             .add_modifier(Modifier::BOLD),
@@ -162,7 +162,10 @@ fn push_recent(lines: &mut Vec<Line<'static>>, app: &AppView, area: Rect) -> Vec
                 ]));
             }
             if !app.settings.hide_hints {
-                lines.push(Line::from(dim("Alt+1–4 or click to reopen", &app.theme)));
+                lines.push(Line::from(dim(
+                    "F3 for all spaces · click to reopen",
+                    &app.theme,
+                )));
             }
         }
     }
