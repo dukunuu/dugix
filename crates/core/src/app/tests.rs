@@ -5127,6 +5127,161 @@ async fn captured_user_command_scrubs_saved_secrets() {
 }
 
 #[tokio::test]
+async fn captured_user_command_streams_before_exit_and_redacts_secrets_split_across_reads() {
+    let mut app = user_command_app();
+    let root = app.space.root.clone();
+    let dir = app.user_command_cwd();
+    let started = dir.join("started");
+    let part2 = dir.join("part2");
+    let part3 = dir.join("part3");
+    let done = dir.join("done");
+    app.saved.host_token = Some("hosttoken-0123456789abcdef".into());
+    let cmd = "touch started; \
+               printf 'before hosttoken-0123'; \
+               while [ ! -e part2 ]; do sleep 0.02; done; \
+               printf '456789abcdef\\napi=sk-proj-Abc123'; \
+               while [ ! -e part3 ]; do sleep 0.02; done; \
+               printf 'def456ghi789jkl012\\n'; \
+               printf 'stderr-line\\n' >&2; \
+               while [ ! -e done ]; do sleep 0.02; done";
+    app.execute(AppCommand::RunUserCommand { cmd: cmd.into() })
+        .unwrap();
+
+    // Command card is populated before the subprocess is launched.
+    assert!(app.user_command_running());
+    assert!(!started.exists(), "subprocess launched before first poll");
+    let live = app.active_user_command().expect("live user command");
+    assert_eq!(live.cmd, cmd);
+    assert!(live.output.is_empty());
+
+    // Wait for read 1: safe prefix arrives, split saved secret prefix is withheld.
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(10), app.next_event())
+            .await
+            .unwrap();
+        if matches!(event, AppEvent::UserCommandOutput)
+            && app
+                .active_user_command()
+                .is_some_and(|live| live.output.contains("before "))
+        {
+            break;
+        }
+    }
+    assert!(started.exists());
+    assert!(app.user_command_running());
+    let output1 = app.active_user_command().unwrap().output.clone();
+    assert_eq!(output1, "before ");
+    assert!(!output1.contains("hosttoken"));
+
+    // Release read 2: saved secret completes across reads -> redacted; partial sk- key withheld.
+    std::fs::write(&part2, "").unwrap();
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(10), app.next_event())
+            .await
+            .unwrap();
+        if matches!(event, AppEvent::UserCommandOutput)
+            && app
+                .active_user_command()
+                .is_some_and(|live| live.output.contains("api="))
+        {
+            break;
+        }
+    }
+    assert!(app.user_command_running());
+    let output2 = app.active_user_command().unwrap().output.clone();
+    assert_eq!(output2, "before [REDACTED]\napi=");
+    assert!(!output2.contains("hosttoken-0123456789abcdef"));
+    assert!(!output2.contains("sk-proj-Abc123"));
+
+    // Release read 3: sk- secret completes across reads and stderr streams before exit.
+    std::fs::write(&part3, "").unwrap();
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(10), app.next_event())
+            .await
+            .unwrap();
+        if matches!(event, AppEvent::UserCommandOutput)
+            && app
+                .active_user_command()
+                .is_some_and(|live| live.output.contains("stderr-line"))
+        {
+            break;
+        }
+    }
+    assert!(app.user_command_running());
+    let output3 = app.active_user_command().unwrap().output.clone();
+    assert_eq!(output3, "before [REDACTED]\napi=[REDACTED]\nstderr-line\n");
+    assert!(!output3.contains("hosttoken-0123456789abcdef"));
+    assert!(!output3.contains("sk-proj-Abc123def456ghi789jkl012"));
+
+    // Let the subprocess exit and verify only one final saved row remains.
+    std::fs::write(&done, "").unwrap();
+    finish_captured_command(&mut app).await;
+    assert!(!app.user_command_running());
+    assert!(app.active_user_command().is_none());
+    assert_eq!(
+        app.messages
+            .iter()
+            .filter(|m| m.role == "user_command")
+            .count(),
+        1
+    );
+    let content: serde_json::Value =
+        serde_json::from_str(&app.messages.last().unwrap().content).unwrap();
+    assert_eq!(
+        content["output"],
+        "before [REDACTED]\napi=[REDACTED]\nstderr-line\n"
+    );
+    drop(app);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn captured_user_command_preserves_output_limits_while_streaming_and_on_exit() {
+    let mut app = user_command_app();
+    let root = app.space.root.clone();
+    let done = app.user_command_cwd().join("done");
+    let cmd = "perl -e 'print \"H\" x 70000; print \"M\" x 40000; print \"T\" x 70000; \
+               STDOUT->flush();'; \
+               while [ ! -e done ]; do sleep 0.02; done";
+    app.execute(AppCommand::RunUserCommand { cmd: cmd.into() })
+        .unwrap();
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(10), app.next_event())
+            .await
+            .unwrap();
+        if matches!(event, AppEvent::UserCommandOutput)
+            && app.active_user_command().is_some_and(|live| {
+                live.output.contains("omitted") && live.output.ends_with("TTTT")
+            })
+        {
+            break;
+        }
+    }
+    assert!(app.user_command_running());
+    let live_output = &app.active_user_command().unwrap().output;
+    assert!(
+        live_output.chars().count() <= 8_000,
+        "{}",
+        live_output.len()
+    );
+    assert!(live_output.starts_with("HHHH"));
+    assert!(live_output.ends_with("TTTT"));
+    assert!(live_output.contains("characters omitted"));
+
+    std::fs::write(&done, "").unwrap();
+    finish_captured_command(&mut app).await;
+    assert_eq!(app.messages.len(), 1);
+    let content: serde_json::Value = serde_json::from_str(&app.messages[0].content).unwrap();
+    let saved_output = content["output"].as_str().unwrap();
+    assert!(saved_output.chars().count() <= 8_000);
+    assert!(saved_output.starts_with("HHHH"));
+    assert!(saved_output.ends_with("TTTT"));
+    assert!(saved_output.contains("characters omitted"));
+    drop(app);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn user_commands_are_refused_headless_and_while_a_reply_streams() {
     let mut app = app_with_key();
     app.work_mode = WorkMode::Agent;

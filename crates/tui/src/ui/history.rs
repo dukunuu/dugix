@@ -16,6 +16,7 @@ use super::cards::{
     push_assistant_stored, push_assistant_streaming, push_compaction, push_compaction_pending,
     push_error, push_mode, push_recall, push_research_plan, push_research_stage, push_session_link,
     push_skill, push_survey_section, push_tool_call_with_rows, push_user_card, push_user_command,
+    push_user_command_live,
 };
 use super::welcome::render_welcome;
 use crate::app_view::AppView;
@@ -72,6 +73,9 @@ pub(super) fn render_history(f: &mut Frame, app: &mut AppView, area: Rect) {
                 widgets: &mut tail_widgets,
             },
         );
+    }
+    if let Some(live) = app.active_user_command() {
+        push_user_command_live(&mut tail, live, width, &app.theme);
     }
     if app.is_compacting_current_session() {
         push_compaction_pending(&mut tail, width, &app.theme);
@@ -1110,6 +1114,129 @@ mod tests {
         assert!(user_command_text(&mut a).contains("▎ hello"));
         toggle_tool_at_line(&mut a, header);
         assert_eq!(a.tool_open.get(&0), Some(&false));
+    }
+
+    #[tokio::test]
+    async fn captured_user_command_renders_before_launch_streams_live_and_replaces_without_duplicating()
+     {
+        let mut a = test_app();
+        let root = a.space.root.clone();
+        a.interactive_ui = true;
+        a.work_mode = dugix_core::app::WorkMode::Agent;
+        a.user_command
+            .shell
+            .set(dugix_core::usershell::UserShell {
+                shell: "/bin/sh".into(),
+                snapshot: None,
+                path: std::env::var("PATH").unwrap_or_default(),
+                names: Vec::new(),
+                warning: None,
+            })
+            .unwrap();
+        let cwd = a.user_command_cwd();
+        let launched = cwd.join("launched");
+        let release = cwd.join("release");
+        // Long command (> 80 cols) so wrapping proves the full submitted command renders.
+        let cmd = "touch launched; printf 'stdout-live-1\\n'; printf 'stderr-live-2\\n' >&2; \
+                   while [ ! -e release ]; do sleep 0.02; done; printf 'stdout-final-3\\n'";
+        a.set_input(&format!("!{cmd}"));
+        a.submit().unwrap();
+
+        let render_screen =
+            |a: &mut AppView, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>| {
+                terminal
+                    .draw(|frame| render_history(frame, a, frame.area()))
+                    .unwrap();
+                let buf = terminal.backend().buffer();
+                (0..buf.area.height)
+                    .map(|y| {
+                        (0..buf.area.width)
+                            .map(|x| buf[(x, y)].symbol())
+                            .collect::<String>()
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+
+        // 1. Before launch: full submitted command is visible in chat and child has not started.
+        assert!(!launched.exists(), "subprocess launched before first draw");
+        assert!(!a.is_welcome());
+        let before_launch = render_screen(&mut a, &mut terminal);
+        assert!(
+            before_launch.contains("❯ $ touch launched;"),
+            "{before_launch}"
+        );
+        assert!(
+            before_launch.contains("stdout-final-3"),
+            "full submitted command must not truncate:\n{before_launch}"
+        );
+        assert!(before_launch.contains("running"), "{before_launch}");
+        assert_eq!(before_launch.matches("❯ $").count(), 1, "{before_launch}");
+        assert!(
+            !launched.exists(),
+            "subprocess must still not have launched during initial draw"
+        );
+
+        // 2. While running: stdout and stderr stream into that same card before exit.
+        loop {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(10), a.core.next_event())
+                .await
+                .unwrap();
+            a.apply_event(&ev);
+            if a.active_user_command().is_some_and(|live| {
+                live.output.contains("stdout-live-1") && live.output.contains("stderr-live-2")
+            }) {
+                break;
+            }
+        }
+        assert!(launched.exists());
+        assert!(a.user_command_running());
+        let while_running = render_screen(&mut a, &mut terminal);
+        assert!(while_running.contains("▎ stdout-live-1"), "{while_running}");
+        assert!(while_running.contains("▎ stderr-live-2"), "{while_running}");
+        assert!(while_running.contains("running"), "{while_running}");
+        assert_eq!(while_running.matches("❯ $").count(), 1, "{while_running}");
+
+        // 3. On exit: live card turns into the existing saved result with only one final card.
+        std::fs::write(&release, "").unwrap();
+        loop {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(10), a.core.next_event())
+                .await
+                .unwrap();
+            a.apply_event(&ev);
+            if matches!(ev, dugix_core::app::AppEvent::HistoryInvalidated) {
+                break;
+            }
+        }
+        assert!(!a.user_command_running());
+        assert!(a.active_user_command().is_none());
+        assert_eq!(a.messages.len(), 1);
+        assert_eq!(a.messages[0].role, "user_command");
+
+        let after_exit = render_screen(&mut a, &mut terminal);
+        assert_eq!(after_exit.matches("❯ $").count(), 1, "{after_exit}");
+        assert!(!after_exit.contains(" · running"), "{after_exit}");
+        assert!(
+            a.history_cache
+                .plain
+                .iter()
+                .any(|line| line.contains("· exit 0")),
+            "{:?}",
+            a.history_cache.plain
+        );
+        // Expanded saved card has all streamed + final output without duplicating the card.
+        a.show_tool_detail = true;
+        let expanded = render_screen(&mut a, &mut terminal);
+        assert_eq!(expanded.matches("❯ $").count(), 1, "{expanded}");
+        assert!(expanded.contains("▎ stdout-live-1"), "{expanded}");
+        assert!(expanded.contains("▎ stderr-live-2"), "{expanded}");
+        assert!(expanded.contains("▎ stdout-final-3"), "{expanded}");
+
+        drop(a);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

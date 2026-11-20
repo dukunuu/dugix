@@ -27,6 +27,8 @@ pub enum WireEvent {
     ViewportReset,
     /// The wrapped-history render cache must be rebuilt.
     HistoryInvalidated,
+    /// A running captured `!` command streamed new output into its live card.
+    UserCommandOutput,
     /// A domain path fell back to "no backend configured" and wants the
     /// login selector shown.
     OpenLoginPopup,
@@ -251,6 +253,7 @@ impl From<AppEvent> for WireEvent {
             AppEvent::ComposerClear => Self::ComposerClear,
             AppEvent::ViewportReset => Self::ViewportReset,
             AppEvent::HistoryInvalidated => Self::HistoryInvalidated,
+            AppEvent::UserCommandOutput => Self::UserCommandOutput,
             AppEvent::OpenLoginPopup => Self::OpenLoginPopup,
             AppEvent::Gate(g) => Self::Gate(g.map(WireGateState::from)),
             AppEvent::Stream(s) => {
@@ -629,6 +632,7 @@ mod tests {
             (AppEvent::ComposerClear, WireEvent::ComposerClear),
             (AppEvent::ViewportReset, WireEvent::ViewportReset),
             (AppEvent::HistoryInvalidated, WireEvent::HistoryInvalidated),
+            (AppEvent::UserCommandOutput, WireEvent::UserCommandOutput),
             (AppEvent::OpenLoginPopup, WireEvent::OpenLoginPopup),
             (
                 AppEvent::Title(Some(("s1".into(), "Hello".into(), "hello".into()))),

@@ -583,6 +583,85 @@ fn failed_tail(output: &str, width: usize, dim: Style) -> Vec<Line<'static>> {
     rows.into_iter().skip(skip).collect()
 }
 
+/// A captured `!` command currently running: renders the full submitted command
+/// immediately and streams stdout/stderr into the same card until exit replaces
+/// it with the saved result.
+pub(in crate::ui) fn push_user_command_live(
+    out: &mut Vec<Line<'static>>,
+    live: &dugix_core::app::LiveUserCommand,
+    width: usize,
+    theme: &crate::theme::Theme,
+) {
+    const MAX_LIVE_ROWS: usize = 400;
+    let dim = Style::default().fg(theme.fg_dim);
+    let you = Style::default().fg(theme.accent);
+    let cmd_width = width.saturating_sub(2).max(1);
+    let mut header_rows = Vec::new();
+    for (line_index, line) in live.cmd.split('\n').enumerate() {
+        let text = if line_index == 0 {
+            format!("$ {line}")
+        } else {
+            line.to_string()
+        };
+        for (wrap_index, mut row) in super::diff::escaped_rows(&text, cmd_width, you, dim)
+            .into_iter()
+            .enumerate()
+        {
+            let prefix = if line_index == 0 && wrap_index == 0 {
+                Span::styled(format!("{} ", glyph::YOU), you)
+            } else {
+                Span::raw("  ")
+            };
+            row.spans.insert(0, prefix);
+            header_rows.push(row);
+        }
+    }
+    let suffix = format!("{}running", style::SEP);
+    if let Some(last) = header_rows.last_mut() {
+        if last.width() + style::width(&suffix) <= width {
+            last.spans.push(Span::styled(suffix, dim));
+        } else {
+            header_rows.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled("running", dim),
+            ]));
+        }
+    }
+    out.extend(header_rows);
+
+    if !live.output.is_empty() {
+        let body_width = width.saturating_sub(2).max(1);
+        let output = live.output.strip_suffix('\n').unwrap_or(&live.output);
+        let mut body = command_output_rows(output, body_width, theme);
+        if body.len() > MAX_LIVE_ROWS {
+            let total = body.len();
+            let mut keep = MAX_LIVE_ROWS - 1;
+            loop {
+                let notice = super::diff::escaped_rows(
+                    &format!("… {} earlier lines", total - keep),
+                    body_width,
+                    dim,
+                    dim,
+                );
+                if keep + notice.len() <= MAX_LIVE_ROWS {
+                    let skip = total - keep;
+                    let mut capped = notice;
+                    capped.extend(body.into_iter().skip(skip));
+                    body = capped;
+                    break;
+                }
+                keep = MAX_LIVE_ROWS.saturating_sub(notice.len());
+            }
+        }
+        let rail = Span::styled(format!("{} ", glyph::RAIL), you);
+        for mut row in body {
+            row.spans.insert(0, rail.clone());
+            out.push(row);
+        }
+    }
+    out.push(Line::default());
+}
+
 /// A command the user ran with `!`, folded like the agent's `$` cards: the
 /// header and outcome, the output tail on failure, and the full output when
 /// expanded.
@@ -949,25 +1028,36 @@ fn command_rows(
         theme,
     ));
     if count > 0 {
-        for line in output.split('\n') {
-            let start = line.trim_start();
-            let color = if ["error", "fatal", "FAILED", "panicked"]
-                .iter()
-                .any(|s| start.starts_with(s))
-            {
-                theme.error
-            } else if start.starts_with("warning") {
-                theme.warning
-            } else {
-                theme.fg_dim
-            };
-            rows.extend(super::diff::escaped_rows(
-                line,
-                width,
-                Style::default().fg(color),
-                dim,
-            ));
-        }
+        rows.extend(command_output_rows(output, width, theme));
+    }
+    rows
+}
+
+fn command_output_rows(
+    output: &str,
+    width: usize,
+    theme: &crate::theme::Theme,
+) -> Vec<Line<'static>> {
+    let dim = Style::default().fg(theme.fg_dim);
+    let mut rows = Vec::new();
+    for line in output.split('\n') {
+        let start = line.trim_start();
+        let color = if ["error", "fatal", "FAILED", "panicked"]
+            .iter()
+            .any(|s| start.starts_with(s))
+        {
+            theme.error
+        } else if start.starts_with("warning") {
+            theme.warning
+        } else {
+            theme.fg_dim
+        };
+        rows.extend(super::diff::escaped_rows(
+            line,
+            width,
+            Style::default().fg(color),
+            dim,
+        ));
     }
     rows
 }

@@ -88,7 +88,12 @@ pub struct ApprovalState {
 
 #[derive(Default)]
 pub struct UserCommandState {
-    pub(super) rx: Option<mpsc::UnboundedReceiver<chat::UserCommandRun>>,
+    pub(super) rx: Option<mpsc::UnboundedReceiver<chat::UserCommandMsg>>,
+    /// Launch staged by `run_user_command` so the UI renders the submitted
+    /// command card before the subprocess starts.
+    pub(super) pending: Option<chat::PendingUserCommand>,
+    /// Live card data shown in chat while a captured `!` command runs.
+    pub live: Option<chat::LiveUserCommand>,
     /// The user's terminal directory; never used by agent tools.
     pub dir: Option<std::path::PathBuf>,
     /// Lazy shell setup, shared by command execution and composer completion.

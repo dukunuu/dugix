@@ -231,6 +231,7 @@ async fn run_loop(
                     | AppEvent::ComposerClear
                     | AppEvent::ViewportReset
                     | AppEvent::HistoryInvalidated
+                    | AppEvent::UserCommandOutput
                     | AppEvent::OpenLoginPopup => {}
                     AppEvent::Stream(Some((task_id, e))) => {
                         if let Err(e) = app.on_chat_event(task_id, e) {

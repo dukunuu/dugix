@@ -13,7 +13,7 @@ mod tools;
 
 pub(super) use tools::{
     BatchRows, CardEnv, push_round_preamble, push_tool_call_with_rows, push_user_command,
-    tool_markdown,
+    push_user_command_live, tool_markdown,
 };
 
 #[cfg(test)]

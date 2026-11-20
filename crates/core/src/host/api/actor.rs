@@ -510,6 +510,7 @@ fn apply_domain_event(app: &mut App, event: AppEvent) {
         | AppEvent::ComposerClear
         | AppEvent::ViewportReset
         | AppEvent::HistoryInvalidated
+        | AppEvent::UserCommandOutput
         | AppEvent::OpenLoginPopup
         | AppEvent::Gate(_)
         | AppEvent::Stream(None) => {}

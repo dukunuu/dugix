@@ -12,7 +12,17 @@ use super::App;
 impl App {
     #[must_use]
     pub fn user_command_running(&self) -> bool {
-        self.user_command.rx.is_some()
+        self.user_command.live.is_some()
+    }
+
+    /// The running captured `!` command for the currently viewed session, if any.
+    #[must_use]
+    pub fn active_user_command(&self) -> Option<&LiveUserCommand> {
+        let session_id = self.session.as_ref().map(|session| session.id.as_str())?;
+        self.user_command
+            .live
+            .as_ref()
+            .filter(|live| live.session_id == session_id)
     }
 
     pub fn user_command_cwd(&self) -> std::path::PathBuf {
@@ -76,7 +86,7 @@ impl App {
             self.push_status("!commands run only in the terminal UI");
             return Ok(());
         }
-        if self.is_streaming() || self.user_command.rx.is_some() {
+        if self.is_streaming() || self.user_command_running() {
             self.push_status(if self.is_streaming() {
                 "wait — response still streaming"
             } else {
@@ -90,6 +100,7 @@ impl App {
             return Ok(());
         }
         let cwd = self.user_command_cwd();
+        let display_cwd = crate::usershell::display_dir(&cwd);
         let session_id =
             self.ensure_session(&cmd, self.current_model.clone().unwrap_or_default())?;
         self.user_command.context = Some(self.user_command_context());
@@ -98,34 +109,70 @@ impl App {
         let data = self.space.root.clone();
         let scrubber = crate::trace::Scrubber::new(self.saved_secrets());
         let incognito = self.incognito;
+        self.push_status(format!("running: {cmd}"));
+        self.user_command.live = Some(LiveUserCommand {
+            session_id: session_id.clone(),
+            cmd: cmd.clone(),
+            cwd: display_cwd.clone(),
+            output: String::new(),
+        });
+        self.user_command.pending = Some(PendingUserCommand {
+            session_id,
+            incognito,
+            cmd,
+            cwd,
+            display_cwd,
+            epoch,
+            setup,
+            data,
+            scrubber,
+        });
+        Ok(())
+    }
+
+    pub(in crate::app) fn launch_pending_user_command(&mut self) {
+        let Some(pending) = self.user_command.pending.take() else {
+            return;
+        };
         let (tx, rx) = mpsc::unbounded_channel();
         self.user_command.rx = Some(rx);
-        self.push_status(format!("running: {cmd}"));
         tokio::spawn(async move {
-            let setup = setup
-                .get_or_init(|| crate::usershell::UserShell::load(&data))
+            let setup = pending
+                .setup
+                .get_or_init(|| crate::usershell::UserShell::load(&pending.data))
                 .await;
-            let cwd_file = data.join(format!("shell-cwd-{}", uuid::Uuid::new_v4()));
-            let (exit, started, output) =
-                capture_with_shell(&cmd, &cwd, USER_COMMAND_TIMEOUT, setup, &cwd_file).await;
+            let cwd_file = pending
+                .data
+                .join(format!("shell-cwd-{}", uuid::Uuid::new_v4()));
+            let (exit, started, output) = capture_with_shell(
+                &pending.cmd,
+                &pending.cwd,
+                USER_COMMAND_TIMEOUT,
+                setup,
+                &cwd_file,
+                Some((&pending.scrubber, &tx)),
+            )
+            .await;
             let next_dir = std::fs::read_to_string(&cwd_file)
                 .ok()
                 .map(|text| std::path::PathBuf::from(text.trim_end_matches('\n')))
                 .filter(|path| path.is_absolute() && path.is_dir());
             let _ = std::fs::remove_file(cwd_file);
-            let _ = tx.send(UserCommandRun {
-                session_id,
-                incognito,
-                cmd,
-                cwd: crate::usershell::display_dir(&cwd),
+            let _ = tx.send(UserCommandMsg::Done(UserCommandRun {
+                session_id: pending.session_id,
+                incognito: pending.incognito,
+                cmd: pending.cmd,
+                cwd: pending.display_cwd,
                 next_dir,
-                epoch,
+                epoch: pending.epoch,
                 exit,
                 started,
-                output: crate::tools::cap_head_tail(&scrubber.scrub(&output), USER_COMMAND_CHARS),
-            });
+                output: crate::tools::cap_head_tail(
+                    &pending.scrubber.scrub(&output),
+                    USER_COMMAND_CHARS,
+                ),
+            }));
         });
-        Ok(())
     }
 
     pub(in crate::app) fn finish_user_command(&mut self, run: &UserCommandRun) -> Result<()> {
@@ -229,8 +276,35 @@ pub(super) const USER_COMMAND_INTERACTIVE_NOTE: &str =
 
 // Escaped descendants can hold the output pipe open after the process group exits.
 const USER_COMMAND_DRAIN: std::time::Duration = std::time::Duration::from_secs(2);
+const USER_COMMAND_LIVE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(30);
 pub(super) const USER_COMMAND_STREAM_OPEN_NOTE: &str =
     "(output stream still open — a background process kept it; not waited for)";
+
+/// In-flight state of a captured `!` command rendered in chat before exit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveUserCommand {
+    pub session_id: String,
+    pub cmd: String,
+    pub cwd: String,
+    pub output: String,
+}
+
+pub(in crate::app) struct PendingUserCommand {
+    session_id: String,
+    incognito: bool,
+    cmd: String,
+    cwd: std::path::PathBuf,
+    display_cwd: String,
+    epoch: u64,
+    setup: std::sync::Arc<tokio::sync::OnceCell<crate::usershell::UserShell>>,
+    data: std::path::PathBuf,
+    scrubber: crate::trace::Scrubber,
+}
+
+pub(in crate::app) enum UserCommandMsg {
+    Output(String),
+    Done(UserCommandRun),
+}
 
 #[derive(PartialEq, Eq)]
 pub(in crate::app) struct UserCommandContext {
@@ -327,7 +401,15 @@ pub(super) async fn capture_user_command(
         names: Vec::new(),
         warning: None,
     };
-    capture_with_shell(cmd, cwd, timeout, &setup, std::path::Path::new("/dev/null")).await
+    capture_with_shell(
+        cmd,
+        cwd,
+        timeout,
+        &setup,
+        std::path::Path::new("/dev/null"),
+        None,
+    )
+    .await
 }
 
 async fn capture_with_shell(
@@ -336,12 +418,16 @@ async fn capture_with_shell(
     timeout: std::time::Duration,
     setup: &crate::usershell::UserShell,
     cwd_file: &std::path::Path,
+    stream: Option<(
+        &crate::trace::Scrubber,
+        &mpsc::UnboundedSender<UserCommandMsg>,
+    )>,
 ) -> (Option<i32>, bool, String) {
     let (child, reader) = match spawn_captured(cmd, cwd, setup, cwd_file) {
         Ok(spawned) => spawned,
         Err(error) => return (None, false, format!("could not run: {error}")),
     };
-    match collect_captured(child, reader, timeout).await {
+    match collect_captured(child, reader, timeout, stream).await {
         Ok((exit, output)) => (exit, true, output),
         Err(error) => (None, true, format!("could not read its output: {error}")),
     }
@@ -375,18 +461,76 @@ async fn collect_captured(
     mut child: tokio::process::Child,
     reader: std::io::PipeReader,
     timeout: std::time::Duration,
+    stream: Option<(
+        &crate::trace::Scrubber,
+        &mpsc::UnboundedSender<UserCommandMsg>,
+    )>,
 ) -> std::io::Result<(Option<i32>, String)> {
     let group = child.id();
     let sink = std::sync::Arc::new(std::sync::Mutex::new(HeadTail::default()));
     let reader_sink = std::sync::Arc::clone(&sink);
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    let (notify_tx, mut notify_rx) = mpsc::channel::<()>(1);
     // A reader stuck on an escaped descendant must not block runtime shutdown.
     std::thread::spawn(move || {
-        let _ = done_tx.send(read_into(reader, &reader_sink));
+        let _ = done_tx.send(read_into(reader, &reader_sink, Some(&notify_tx)));
     });
-    let (exit, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(status) => (status?.code(), false),
-        Err(_) => (None, true),
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut reader_open = stream.is_some();
+    let mut last_sent = String::new();
+    let mut last_sent_at: Option<tokio::time::Instant> = None;
+    let mut pending_flush: Option<tokio::time::Instant> = None;
+    let emit_live = |last_sent: &mut String| {
+        if let Some((scrubber, tx)) = stream {
+            let raw = sink.lock().expect("output buffer").text();
+            let display =
+                crate::tools::cap_head_tail(&scrubber.scrub_live(&raw), USER_COMMAND_CHARS);
+            if display != *last_sent {
+                last_sent.clone_from(&display);
+                let _ = tx.send(UserCommandMsg::Output(display));
+            }
+        }
+    };
+    let (exit, timed_out) = loop {
+        tokio::select! {
+            status = child.wait() => {
+                break (status?.code(), false);
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                break (None, true);
+            }
+            woke = notify_rx.recv(), if reader_open => {
+                if woke.is_some() {
+                    let now = tokio::time::Instant::now();
+                    if last_sent_at.is_none_or(|prev| {
+                        now.saturating_duration_since(prev) >= USER_COMMAND_LIVE_INTERVAL
+                    }) {
+                        emit_live(&mut last_sent);
+                        last_sent_at = Some(now);
+                        pending_flush = None;
+                    } else {
+                        pending_flush.get_or_insert_with(|| {
+                            last_sent_at.unwrap_or(now) + USER_COMMAND_LIVE_INTERVAL
+                        });
+                    }
+                } else {
+                    reader_open = false;
+                    if pending_flush.take().is_some() {
+                        emit_live(&mut last_sent);
+                    }
+                }
+            }
+            () = async {
+                match pending_flush {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                emit_live(&mut last_sent);
+                last_sent_at = Some(tokio::time::Instant::now());
+                pending_flush = None;
+            }
+        }
     };
     kill_group(group);
     if timed_out {
@@ -442,12 +586,17 @@ impl HeadTail {
     }
 
     pub(super) fn text(&self) -> String {
-        let mut text = String::from_utf8_lossy(&self.head).into_owned();
         let omitted = self.total - self.head.len() - self.tail.len();
-        if omitted > 0 {
-            let _ = write!(text, "\n… [{omitted} bytes omitted] …\n");
-        }
         let (front, back) = self.tail.as_slices();
+        if omitted == 0 {
+            let mut bytes = Vec::with_capacity(self.head.len() + self.tail.len());
+            bytes.extend_from_slice(&self.head);
+            bytes.extend_from_slice(front);
+            bytes.extend_from_slice(back);
+            return String::from_utf8_lossy(&bytes).into_owned();
+        }
+        let mut text = String::from_utf8_lossy(&self.head).into_owned();
+        let _ = write!(text, "\n… [{omitted} bytes omitted] …\n");
         text.push_str(&String::from_utf8_lossy(&[front, back].concat()));
         text
     }
@@ -456,12 +605,18 @@ impl HeadTail {
 fn read_into(
     mut reader: impl std::io::Read,
     sink: &std::sync::Mutex<HeadTail>,
+    notify: Option<&mpsc::Sender<()>>,
 ) -> std::io::Result<()> {
     let mut chunk = [0; 8192];
     loop {
         match reader.read(&mut chunk) {
             Ok(0) => return Ok(()),
-            Ok(read) => sink.lock().expect("output buffer").push(&chunk[..read]),
+            Ok(read) => {
+                sink.lock().expect("output buffer").push(&chunk[..read]);
+                if let Some(notify) = notify {
+                    let _ = notify.try_send(());
+                }
+            }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }

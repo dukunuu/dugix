@@ -81,8 +81,8 @@ mod research_jobs;
 pub mod usage;
 pub use backends::{Backends, composite_id};
 pub use chat::{
-    MERMAID_PREVIEW_EXAMPLES, code_blocks, human_size, pick_greeting, user_command_outcome,
-    user_command_outcome_label,
+    LiveUserCommand, MERMAID_PREVIEW_EXAMPLES, code_blocks, human_size, pick_greeting,
+    user_command_outcome, user_command_outcome_label,
 };
 pub use commands::{
     AppCommand, COMMANDS, Command, Match, MemoryAction, command_score, fuzzy_score,
@@ -901,6 +901,7 @@ pub enum AppEvent {
     ComposerClear,
     ViewportReset,
     HistoryInvalidated,
+    UserCommandOutput,
     OpenLoginPopup,
     /// Consumers must match the gate's session before intercepting input.
     Gate(Option<GateState>),
@@ -1896,7 +1897,7 @@ impl App {
     }
 
     pub fn is_welcome(&self) -> bool {
-        self.messages.is_empty() && !self.viewing_stream()
+        self.messages.is_empty() && !self.viewing_stream() && self.active_user_command().is_none()
     }
 
     pub const fn tick_spinner(&mut self) {
@@ -2039,6 +2040,7 @@ impl App {
             if let Some(ev) = self.pending_events.pop_front() {
                 return ev;
             }
+            self.launch_pending_user_command();
             if let Some(ev) = self.next_source_event().await {
                 return ev;
             }
@@ -2102,19 +2104,33 @@ impl App {
             ev = self.chat_event_rx.recv() => {
                 AppEvent::Stream(ev.map(|event| (event.task_id, event.event)))
             },
-            run = async {
+            msg = async {
                 match self.user_command.rx.as_mut() {
                     Some(rx) => rx.recv().await,
                     None => std::future::pending().await,
                 }
             } => {
-                self.user_command.rx = None;
-                if let Some(run) = run
-                    && let Err(error) = self.finish_user_command(&run)
-                {
-                    self.push_status(format!("could not record the command: {error}"));
+                match msg {
+                    Some(chat::UserCommandMsg::Output(output)) => {
+                        if let Some(live) = self.user_command.live.as_mut() {
+                            live.output = output;
+                        }
+                        AppEvent::UserCommandOutput
+                    }
+                    Some(chat::UserCommandMsg::Done(run)) => {
+                        self.user_command.rx = None;
+                        self.user_command.live = None;
+                        if let Err(error) = self.finish_user_command(&run) {
+                            self.push_status(format!("could not record the command: {error}"));
+                        }
+                        AppEvent::HistoryInvalidated
+                    }
+                    None => {
+                        self.user_command.rx = None;
+                        self.user_command.live = None;
+                        AppEvent::HistoryInvalidated
+                    }
                 }
-                AppEvent::HistoryInvalidated
             },
             res = async {
                 match self.models_rx.as_mut() {

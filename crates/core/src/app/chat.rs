@@ -13,9 +13,8 @@ pub use history::{human_size, split_inline_reasoning};
 pub(super) use ui_repair::UiRepairResult;
 pub use ui_repair::code_blocks;
 use ui_repair::{UiRepairTarget, repair_image_links};
-pub(super) use user_command::UserCommandContext;
-pub(crate) use user_command::UserCommandRun;
-pub use user_command::{user_command_outcome, user_command_outcome_label};
+pub use user_command::{LiveUserCommand, user_command_outcome, user_command_outcome_label};
+pub(super) use user_command::{PendingUserCommand, UserCommandContext, UserCommandMsg};
 
 #[cfg(test)]
 use ui_repair::{failing_ui_blocks, ui_failure_notes, ui_program_history};

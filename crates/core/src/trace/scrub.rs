@@ -45,10 +45,116 @@ impl Scrubber {
         result.push_str(&text[copied..]);
         result
     }
+
+    /// Scrub secrets for an in-progress stream, withholding any trailing
+    /// partial credential that could complete on a subsequent read.
+    #[must_use]
+    pub fn scrub_live(&self, text: &str) -> String {
+        let mut scrubbed = self.scrub(text);
+        let cutoff = self.trailing_partial_secret_start(&scrubbed);
+        scrubbed.truncate(cutoff);
+        scrubbed
+    }
+
+    fn trailing_partial_secret_start(&self, text: &str) -> usize {
+        const MIN_SECRET_PREFIX_CHARS: usize = 4;
+        let bytes = text.as_bytes();
+        let mut cutoff = text.len();
+
+        // Unclosed PEM private key or partial `-----BEGIN ` header.
+        for (pos, _) in text.match_indices("-----BEGIN ") {
+            if pos > 0 && key_char(bytes[pos - 1]) {
+                continue;
+            }
+            let header = &text[pos + "-----BEGIN ".len()..];
+            match header.find("-----") {
+                None if !header.contains(['\r', '\n']) => {
+                    cutoff = cutoff.min(pos);
+                    break;
+                }
+                Some(end)
+                    if header[..end].ends_with("PRIVATE KEY")
+                        && !header[..end].contains(['\r', '\n']) =>
+                {
+                    cutoff = cutoff.min(pos);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        for len in 6.."-----BEGIN ".len() {
+            if text.len() >= len {
+                let pos = text.len() - len;
+                if text.is_char_boundary(pos)
+                    && (pos == 0 || !key_char(bytes[pos - 1]))
+                    && "-----BEGIN ".starts_with(&text[pos..])
+                {
+                    cutoff = cutoff.min(pos);
+                }
+            }
+        }
+
+        // Trailing API/AWS token that could finish on the next read.
+        let mut token_start = text.len();
+        while token_start > 0 && key_char(bytes[token_start - 1]) {
+            token_start -= 1;
+        }
+        let tail = &text[token_start..];
+        let token_prefixes = ["sk-", "ghp_", "gho_", "ghs_", "github_pat_"];
+        if token_prefixes
+            .iter()
+            .any(|prefix| tail.starts_with(prefix) || (tail.len() >= 3 && prefix.starts_with(tail)))
+            || tail == "AKI"
+            || (tail.starts_with("AKIA")
+                && tail.len() < 20
+                && tail[4..]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit()))
+        {
+            cutoff = cutoff.min(token_start);
+        }
+
+        // Trailing `Bearer <token>` prefix: keep `Bearer `, withhold the token bytes.
+        let mut val_start = text.len();
+        while val_start > 0 && bearer_char(bytes[val_start - 1]) {
+            val_start -= 1;
+        }
+        if val_start >= 7 && text[val_start - 7..val_start].eq_ignore_ascii_case("Bearer ") {
+            let bearer_start = val_start - 7;
+            if bearer_start == 0 || !key_char(bytes[bearer_start - 1]) {
+                cutoff = cutoff.min(val_start);
+            }
+        }
+
+        // Trailing prefix of any configured secret.
+        for secret in &self.secrets {
+            let mut search_start = text.len().saturating_sub(secret.len().saturating_sub(1));
+            while search_start < text.len() && !text.is_char_boundary(search_start) {
+                search_start += 1;
+            }
+            for (pos, _) in text[search_start..].char_indices() {
+                let start = search_start + pos;
+                let suffix = &text[start..];
+                if suffix.chars().count() < MIN_SECRET_PREFIX_CHARS {
+                    break;
+                }
+                if secret.starts_with(suffix) {
+                    cutoff = cutoff.min(start);
+                    break;
+                }
+            }
+        }
+
+        cutoff
+    }
 }
 
 fn key_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+}
+
+fn bearer_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-')
 }
 
 fn pattern(text: &str, at_boundary: bool) -> Option<(usize, usize)> {
@@ -81,10 +187,7 @@ fn pattern(text: &str, at_boundary: bool) -> Option<(usize, usize)> {
     {
         let length = text[7..]
             .bytes()
-            .take_while(|byte| {
-                byte.is_ascii_alphanumeric()
-                    || matches!(byte, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-')
-            })
+            .take_while(|&byte| bearer_char(byte))
             .count();
         if length >= 16 {
             return Some((7, 7 + length));
@@ -168,5 +271,58 @@ mod tests {
         let secret = "sk-configured-secret-without-digits";
         let scrubber = Scrubber::new(vec![secret.into()]);
         assert_eq!(scrubber.scrub(&format!("xx{secret}yy")), "xx[REDACTED]yy");
+    }
+
+    #[test]
+    fn scrub_live_withholds_partial_secrets_until_completed_or_delimited() {
+        let scrubber = Scrubber::new(vec![
+            "hosttoken-0123456789abcdef".into(),
+            "café-secret-1234".into(),
+        ]);
+        // Partial configured secret is withheld; once completed it becomes [REDACTED].
+        assert_eq!(scrubber.scrub_live("token=hosttoken-0123"), "token=");
+        assert_eq!(
+            scrubber.scrub_live("token=hosttoken-0123456789abcdef\n"),
+            "token=[REDACTED]\n"
+        );
+        // Multibyte UTF-8 secret prefix stays on a valid boundary.
+        assert_eq!(scrubber.scrub_live("v=café-sec"), "v=");
+        assert_eq!(
+            scrubber.scrub_live("v=café-secret-1234\n"),
+            "v=[REDACTED]\n"
+        );
+        // Pattern prefixes are withheld mid-token and released once delimited if benign.
+        assert_eq!(scrubber.scrub_live("k=sk-proj-Abc123"), "k=");
+        assert_eq!(
+            scrubber.scrub_live("sk-project-management\n"),
+            "sk-project-management\n"
+        );
+        assert_eq!(
+            scrubber.scrub_live("k=sk-proj-Abc123def456ghi789jkl012\n"),
+            "k=[REDACTED]\n"
+        );
+        assert_eq!(scrubber.scrub_live("ghp_012345"), "");
+        assert_eq!(scrubber.scrub_live("AKIA012345"), "");
+        assert_eq!(
+            scrubber.scrub_live("auth: Bearer 01234567"),
+            "auth: Bearer "
+        );
+        assert_eq!(
+            scrubber.scrub_live("auth: Bearer 0123456789abcdef\n"),
+            "auth: Bearer [REDACTED]\n"
+        );
+        // Unclosed PEM private keys are withheld until the END marker completes.
+        assert_eq!(
+            scrubber.scrub_live("before\n-----BEGIN PRIVATE KEY-----\nSECRET_BODY\n"),
+            "before\n"
+        );
+        assert_eq!(
+            scrubber.scrub_live(
+                "before\n-----BEGIN PRIVATE KEY-----\nSECRET_BODY\n-----END PRIVATE KEY-----\n"
+            ),
+            "before\n[REDACTED]\n"
+        );
+        // Ordinary streamed output is untouched.
+        assert_eq!(scrubber.scrub_live("hello world\n"), "hello world\n");
     }
 }
