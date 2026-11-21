@@ -124,9 +124,44 @@ export interface UsageSnapshot {
   recent: UsageEntry[];
 }
 
+export type DisplayTone = "normal" | "muted" | "accent" | "success" | "warning" | "error";
+
+export type DisplayCalloutTone = "info" | "tip" | "warning" | "danger";
+
+export interface DisplayCardItem {
+  title: string;
+  text: string;
+  badge?: string | null;
+  tone?: string | null;
+}
+
+export interface DisplayStatItem {
+  label: string;
+  value: string;
+  delta?: string | null;
+  tone?: string | null;
+}
+
+export type DisplayNode =
+  | { type: "text"; text: string; tone?: string | null }
+  | { type: "hero"; title: string; subtitle?: string | null; badge?: string | null }
+  | { type: "cards"; items: DisplayCardItem[] }
+  | { type: "stats"; items: DisplayStatItem[] }
+  | { type: "number"; label: string; value: string; delta?: string | null; tone?: string | null }
+  | { type: "callout"; text: string; title?: string | null; tone: string }
+  | { type: "table"; columns: string[]; rows: string[][] }
+  | { type: "row" | "grid" | "stack"; items: DisplayNode[] };
+
+export type DisplayMarkdownPart = { type: "markdown"; text: string };
+
+export type DisplayPanelPart = { type: "panel"; title: string; nodes: DisplayNode[] };
+
+export type DisplayPart = DisplayMarkdownPart | DisplayPanelPart;
+
 export interface Message {
   role: string;
   content: string;
+  display_parts?: DisplayPart[] | null;
   model: string | null;
   reasoning: string | null;
   tokens: number | null;

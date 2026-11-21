@@ -6,6 +6,7 @@ import { SettingsPage } from "./Settings";
 import { SyncPage } from "./Sync";
 import { ConversationTools } from "./ConversationTools";
 import { SessionsPage } from "./Sessions";
+import { DisplayPanel, sanitizeDisplayParts } from "./DisplayPanel";
 import { MarkdownContent, MediaContext } from "./MarkdownContent";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, useContext } from "solid-js";
 import { FilesPage, SpacePicker, workspacePages, type WorkspacePage } from "./Workspace";
@@ -14,7 +15,7 @@ import { knownDevices, rememberDevice } from "./devices";
 import type { KnownDevice } from "./devices";
 import { markdown } from "./markdown";
 import { createDugixStore } from "./state";
-import type { Gate, Message, StreamDraft } from "./types";
+import type { DisplayPart, Gate, Message, StreamDraft } from "./types";
 
 const configuredUrl = import.meta.env.VITE_DUGIX_URL as string | undefined;
 const configuredToken = import.meta.env.VITE_DUGIX_TOKEN as string | undefined;
@@ -275,13 +276,45 @@ function MessageView(props: { message: Message }) {
     <div class="message-avatar">{assistant ? "✦" : "You"}</div>
     <div class="message-body"><Show when={assistant}><div class="message-meta"><strong>{props.message.persona || "Dugix"}</strong><Show when={props.message.model}><span>{props.message.model}</span></Show></div></Show>
       <Show when={props.message.reasoning}><details class="reasoning" open={preferences?.showReasoning()}><summary>Reasoning</summary><div class="reasoning-copy">{props.message.reasoning}</div></details></Show>
-      <MessageContent content={props.message.content} />
+      <MessageContent
+        content={props.message.content}
+        displayParts={assistant ? props.message.display_parts : undefined}
+      />
       <Show when={props.message.tokens || props.message.cost}><div class="message-stats"><Show when={props.message.tokens}>{props.message.tokens} tokens</Show><Show when={props.message.secs}>{props.message.secs!.toFixed(1)}s</Show><Show when={props.message.cost}>${props.message.cost!.toFixed(4)}</Show></div></Show>
     </div>
   </article>;
 }
 
-function MessageContent(props: { content: string }) {
+function MessageContent(props: { content: string; displayParts?: DisplayPart[] | null }) {
+  const parts = createMemo(() => sanitizeDisplayParts(props.displayParts));
+  return (
+    <Show when={parts()} fallback={<MarkdownWithSources content={props.content} />}>
+      {(items) => (
+        <div class="display-parts">
+          <For each={items()}>
+            {(part, index) => (
+              <Show
+                when={part.type === "panel" ? part : undefined}
+                fallback={
+                  <Show
+                    when={index() === items().length - 1}
+                    fallback={<MarkdownContent content={part.type === "markdown" ? part.text : ""} />}
+                  >
+                    <MarkdownWithSources content={part.type === "markdown" ? part.text : ""} />
+                  </Show>
+                }
+              >
+                {(panel) => <DisplayPanel panel={panel()} />}
+              </Show>
+            )}
+          </For>
+        </div>
+      )}
+    </Show>
+  );
+}
+
+function MarkdownWithSources(props: { content: string }) {
   const sources = createMemo(() => splitSources(props.content));
   return <><Show when={sources().body}><MarkdownContent content={sources().body} /></Show><Show when={sources().items}><section class="sources"><h3>Sources</h3><div class="source-list markdown" innerHTML={markdown(sources().items)} /></section></Show></>;
 }
