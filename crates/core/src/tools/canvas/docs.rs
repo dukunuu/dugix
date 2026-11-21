@@ -5,7 +5,7 @@ use crate::doc::{self, Doc, Kind as BlockKind, Op as DocOp, feedback as comments
 const DOC_SCHEMA: &str = "\ndoc schema (sent once per session)\n\
 Blocks: {id,kind,style?}. Text kinds title, paragraph, quote: text; heading: level 1–3,text; callout: tone info|warn|success|note,text; code: lang,text. list: ordered,items:[{text,checked?,children?}] (4 deep). table: header,align:[left|center|right],rows:[[text]]. image: src,alt,caption,width:inline|wide|full. chart: chart:{chart:bar|line|pie,labels,series:[{name,values}]}. divider,page_break,toc: no fields. Footnotes: doc.footnotes map.\n\
 Ops: insert_blocks{after?,blocks}, insert_markdown{after?,markdown}, update_block{id,patch:merge patch}, delete_blocks{ids}, move_blocks{ids,after?}, replace_text{id,find,replace,occurrence?,item?} (exact source, all matches unless 1-based occurrence; list item path 2.1), set_page{patch}, set_style{style,patch} (merge into a text style: body|title|h1–h3|quote|caption|code; align left|center|right|justify applies to every block in it), set_title{title}, apply_design{design?}. Missing after appends. Ops atomic, ids automatic. revision from read permits a stale edit only when touched blocks stayed unchanged.\n\
-Markdown: # title on create without title; headings #–###, paragraphs, -/1. lists, [ ]/[x] tasks, > quotes, > [!NOTE] callouts, fenced code, pipe tables, ![alt](src \"caption\"), --- divider; inline **bold**, *italic*, `code`, [links](url), ~~strike~~, [^footnotes]. read blocks:[heading-id] gives its whole section. Comments use block and optional plain-text quote; ops attach a reviewed suggestion; thread replies, resolve closes. Export format:docx|pdf|md|html, never overwriting. create from accepts .md/.docx/.dotx and keeps a Word file's styles (fonts, sizes, alignment), page and header/footer; approximations are listed. To reuse a Word template's look for new content: design op=import from=it, then create design=slug; export docx then keeps the template's own styles. view renders pages; blocks filters pages containing those ids.\n";
+Markdown: # title on create without title; headings #–###, paragraphs, -/1. lists, [ ]/[x] tasks, > quotes, > [!NOTE] callouts, fenced code, pipe tables, ![alt](src \"caption\"), --- divider; inline **bold**, *italic*, `code`, [links](url), ~~strike~~, [^footnotes]. read blocks:[heading-id] gives its whole section. Comments use block and optional plain-text quote; ops attach a reviewed suggestion; thread replies, resolve closes. Export format:docx|pdf|md|html|notion (ZIP with images), never overwriting. create from accepts .md/.docx/.dotx and keeps a Word file's styles (fonts, sizes, alignment), page and header/footer; approximations are listed. To reuse a Word template's look for new content: design op=import from=it, then create design=slug; export docx then keeps the template's own styles. view renders pages; blocks filters pages containing those ids.\n";
 
 impl ToolBox {
     pub(in crate::tools) fn is_doc(v: &Value) -> bool {
@@ -379,7 +379,7 @@ impl ToolBox {
     fn doc_export(&self, relative: &str, path: &Path, doc: &Doc, v: &Value) -> Result<String> {
         let (format, destination) = self
             .export_request(v)
-            .map_err(|e| anyhow::anyhow!("{e}; format is docx, pdf, md or html"))?;
+            .map_err(|e| anyhow::anyhow!("{e}; format is docx, pdf, md, html or notion"))?;
         let format: doc::export::Format = format.parse()?;
         if format != doc::export::Format::Md {
             let assets = path.parent().context("doc folder")?.join("assets");

@@ -20,9 +20,18 @@ fn doc_cli_import_export_and_no_overwrite() {
     assert!(temp.join("docs/report.doc.json").is_file());
     run(&["import", "report.md"]).unwrap();
     assert!(temp.join("docs/report-2.doc.json").is_file());
-    for format in ["docx", "pdf", "md", "html"] {
+    for (format, extension) in [
+        ("docx", "docx"),
+        ("pdf", "pdf"),
+        ("md", "md"),
+        ("html", "html"),
+        ("notion", "zip"),
+    ] {
         run(&["export", "docs/report.doc.json", "--format", format]).unwrap();
-        assert!(temp.join(format!("exports/cli-report.{format}")).is_file());
+        assert!(
+            temp.join(format!("exports/cli-report.{extension}"))
+                .is_file()
+        );
     }
     run(&[
         "import",

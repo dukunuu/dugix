@@ -1,6 +1,7 @@
 //! Offline document exports. Names and exclusive writes match deck exports.
 pub mod docx;
 pub mod html;
+mod notion;
 pub mod pdf;
 use super::{Doc, feedback::Thread};
 use anyhow::{Result, bail};
@@ -13,6 +14,7 @@ pub enum Format {
     Pdf,
     Md,
     Html,
+    Notion,
 }
 impl std::str::FromStr for Format {
     type Err = anyhow::Error;
@@ -22,7 +24,8 @@ impl std::str::FromStr for Format {
             "pdf" => Ok(Self::Pdf),
             "md" => Ok(Self::Md),
             "html" => Ok(Self::Html),
-            _ => bail!("format must be docx, pdf, md or html"),
+            "notion" => Ok(Self::Notion),
+            _ => bail!("format must be docx, pdf, md, html or notion"),
         }
     }
 }
@@ -35,6 +38,7 @@ impl Format {
             Self::Pdf => "pdf",
             Self::Md => "md",
             Self::Html => "html",
+            Self::Notion => "zip",
         }
     }
 }
@@ -51,6 +55,7 @@ pub fn export(
         Format::Html => html::export(doc, assets, &mut warnings)?.into_bytes(),
         Format::Md => super::markdown::export(doc).into_bytes(),
         Format::Pdf => pdf::export(doc, assets)?,
+        Format::Notion => notion::export(doc, assets, &mut warnings)?,
     };
     Ok(crate::deck::export::Export {
         bytes,

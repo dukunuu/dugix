@@ -578,6 +578,7 @@ fn every_format_exports_under_exports_without_overwriting_and_reveal_is_confined
         ("pdf", b"%PDF"),
         ("md", b"# Q3 strategy"),
         ("html", b"<!doctype html>"),
+        ("notion", b"PK"),
     ] {
         let event = send(&mut backend, json!({"command":"DocExport","format":format}));
         let Event::Exported { path, .. } = event else {

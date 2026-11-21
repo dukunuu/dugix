@@ -21,7 +21,7 @@ const button = (className, label, iconName, text) => {
 };
 
 const DECK_FORMATS = [['pptx', 'PowerPoint', '.pptx'], ['pdf', 'PDF', '.pdf'], ['png', 'PNG images', '.zip'], ['html', 'Web presentation', '.html'], ['json', 'Deck JSON', '.json']];
-const DOC_FORMATS = [['docx', 'Word', '.docx'], ['pdf', 'PDF', '.pdf'], ['md', 'Markdown', '.md'], ['html', 'Web page', '.html']];
+const DOC_FORMATS = [['docx', 'Word', '.docx'], ['pdf', 'PDF', '.pdf'], ['md', 'Markdown', '.md'], ['html', 'Web page', '.html'], ['notion', 'Notion import', '.zip']];
 const SHEET_FORMATS = [['xlsx', 'Excel', '.xlsx'], ['csv', 'CSV', '.csv']];
 const KIND_LABEL = { deck: 'Deck', doc: 'Doc', sheet: 'Sheet' };
 const KIND_ICON = { deck: 'file-deck', doc: 'file-doc', sheet: 'node-table' };

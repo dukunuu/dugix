@@ -276,7 +276,9 @@ export function mount(shared) {
       case 'Exported': {
         const actions = [['Reveal', () => command({ command: 'Reveal', path: event.path })]];
         if (event.warnings?.length) actions.push([`${event.warnings.length} approximations`, () => toast(event.warnings.join(' · '))]);
-        toast(`Exported ${event.path.split(/[\\/]/).pop()}`, actions);
+        const name = event.path.split(/[\\/]/).pop();
+        const hint = finished?.cmd?.format === 'notion' ? ' · Notion → Settings → Import → ZIP' : '';
+        toast(`Exported ${name}${hint}`, actions);
         break;
       }
       case 'Error':
@@ -624,11 +626,11 @@ export function mount(shared) {
   exportPop.hidden = true;
   exportPop.setAttribute('role', 'menu');
   exportPop.setAttribute('aria-label', 'Export');
-  for (const [format, label, hint] of [['docx', 'Word document', '.docx'], ['pdf', 'PDF', '.pdf'], ['md', 'Markdown', '.md'], ['html', 'Web page', '.html']]) {
+  for (const [format, label, hint] of [['docx', 'Word document', '.docx'], ['pdf', 'PDF', '.pdf'], ['md', 'Markdown', '.md'], ['html', 'Web page', '.html'], ['notion', 'Notion import', '.zip']]) {
     const row = el('button', 'menu-row compact');
     row.type = 'button'; row.setAttribute('role', 'menuitem');
     row.append(el('span', 'menu-label', label), el('span', 'menu-hint', hint));
-    row.addEventListener('click', () => { closePops(); exportButton.focus(); command({ command: quickExport() ? 'DocExport' : 'ExportAs', format, ...(plainFile ? { template: 'none' } : {}) }); });
+    row.addEventListener('click', () => { closePops(); exportButton.focus(); command({ command: quickExport() ? 'DocExport' : 'ExportAs', format, ...(plainFile && format !== 'notion' ? { template: 'none' } : {}) }); });
     exportPop.append(row);
   }
   // One toggle, shown only when the doc follows a template: checked, every

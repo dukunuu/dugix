@@ -49,6 +49,7 @@ const DOC_FORMATS: &[(char, &str, &str)] = &[
     ('f', "pdf", "pdf"),
     ('m', "md", "md"),
     ('h', "html", "html"),
+    ('n', "notion", "Notion ZIP"),
 ];
 
 const SHEET_FORMATS: &[(char, &str, &str)] = &[('c', "csv", "csv"), ('x', "xlsx", "xlsx")];

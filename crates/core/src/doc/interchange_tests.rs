@@ -81,6 +81,90 @@ fn html_is_semantic_self_contained_and_printable() {
     );
 }
 #[test]
+fn notion_zip_bundles_editable_html_and_local_images() {
+    use std::io::{Cursor, Read as _};
+
+    let temp = Temp::new();
+    temp.image();
+    let mut doc = sample();
+    doc.theme.colors.insert("bg".into(), "#182030".into());
+    doc.blocks.push(Block::new(Kind::Image {
+        src: "assets/missing.png".into(),
+        alt: "Missing illustration".into(),
+        caption: String::new(),
+        width: model::ImageWidth::Full,
+    }));
+    let output = export::export(
+        &doc,
+        Some(&temp.0.join("assets")),
+        &[],
+        export::Format::Notion,
+    )
+    .unwrap();
+    assert_eq!(output.file_name, "research-report.zip");
+    assert_eq!(output.warnings.len(), 1);
+    assert!(output.warnings[0].contains("image unavailable"));
+    let mut archive = zip::ZipArchive::new(Cursor::new(output.bytes)).unwrap();
+    assert_eq!(
+        archive.len(),
+        3,
+        "one HTML page, one local photo and one chart"
+    );
+    let mut html = String::new();
+    archive
+        .by_name("research-report/Research report.html")
+        .unwrap()
+        .read_to_string(&mut html)
+        .unwrap();
+    for expected in [
+        "<title>Research report</title>",
+        "<strong>bold</strong>",
+        "<table",
+        "class=\"language-sql\">select region",
+        "Figure 1. A color study.",
+        "Missing illustration",
+    ] {
+        assert!(html.contains(expected), "missing {expected}");
+    }
+    for excluded in [
+        "data:image",
+        "data:font",
+        "<script",
+        "class=\"page-break\"",
+        "assets/missing.png",
+    ] {
+        assert!(!html.contains(excluded), "unexpected {excluded}");
+    }
+    let names: Vec<_> = html
+        .split("<img ")
+        .skip(1)
+        .map(|img| {
+            img.split_once("src=\"")
+                .unwrap()
+                .1
+                .split_once('"')
+                .unwrap()
+                .0
+        })
+        .collect();
+    assert_eq!(names.len(), 2);
+    for (name, size) in names.into_iter().zip([(40, 80), (640, 360)]) {
+        assert!(name.starts_with("assets/"));
+        let mut bytes = Vec::new();
+        archive
+            .by_name(&format!("research-report/{name}"))
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), size);
+        if size == (640, 360) {
+            assert_eq!(image.to_rgba8().get_pixel(0, 0).0, [24, 32, 48, 255]);
+        }
+    }
+}
+
+#[test]
 fn suggestion_rechecks_keep_custom_design_resolver_through_storage() {
     let temp = Temp::new();
     let doc = sample();

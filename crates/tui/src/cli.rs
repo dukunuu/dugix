@@ -460,7 +460,7 @@ pub enum DocCmd {
     /// Export to <space files>/exports; existing files are never overwritten.
     Export {
         path: PathBuf,
-        #[arg(long, value_parser = ["docx", "pdf", "md", "html"])]
+        #[arg(long, value_parser = ["docx", "pdf", "md", "html", "notion"])]
         format: String,
         #[arg(long)]
         out: Option<PathBuf>,

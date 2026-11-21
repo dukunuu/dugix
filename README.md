@@ -606,6 +606,11 @@ file dialogs, so you choose where files go: Export starts in the folder you last
 exported to, and "Save to exports/ without asking" keeps the old one-click export
 into `exports/`.
 
+To move a Studio doc to Notion, choose **Export → Notion import**, then upload
+that ZIP in Notion under **Settings → Import → ZIP**. It includes the page and
+its local images, with charts as pictures. Studio styles, pagination, comments,
+and edit history do not carry over. No Notion account connection is needed to export.
+
 Add a company template with **Design → Add template…** in studio, or drop a
 `.pptx`, `.potx`, `.docx` or `.dotx` onto the window, then choose **Use for this
 doc/deck**. From the CLI: `dugix design import brand.potx --name Corporate`,

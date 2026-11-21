@@ -41,7 +41,7 @@
   const listing = (extra = {}) => ({ event: 'Library', items: items.map(i => ({ ...i, current: i.relative === state.current })), current: state.current, space: 'default', spaces: [...new Set(['default', ...items.map(i => i.space)])].sort(), home: state.home, selected: null, selected_space: null, notice: null, ...extra });
   const reply = event => window.studioEvent(structuredClone(event));
   const find = path => items.find(i => i.relative === path);
-  const extension = { pptx: 'pptx', pdf: 'pdf', png: 'zip', html: 'html', json: 'deck.json', docx: 'docx', md: 'md' };
+  const extension = { pptx: 'pptx', pdf: 'pdf', png: 'zip', html: 'html', json: 'deck.json', docx: 'docx', md: 'md', notion: 'zip' };
   const LIBRARY = new Set(['Library', 'LibraryOpen', 'LibraryReveal', 'LibraryRename', 'LibraryDuplicate', 'LibraryDelete', 'LibraryExport', 'OpenDialog', 'ExportAs', 'SaveCopy', 'PickTemplate', 'NewDeck', 'NewDoc']);
   window.ipc = {
     postMessage(source) {

@@ -122,7 +122,7 @@
             ...[...b.text.matchAll(/\b(const|let|return)\b/g)].map(x => [x.index, x.index + x[0].length, 'accent']),
             ...[...b.text.matchAll(/"[^"]*"/g)].map(x => [x.index, x.index + x[0].length, 'accent2']),
           ].sort((a, b) => a[0] - b[0]) })) });
-          if (m.command === 'DocExport' || m.command === 'ExportAs') return emit({ event: 'Exported', path: `/tmp/exports/q3-strategy.${m.format}`, warnings: [] });
+          if (m.command === 'DocExport' || m.command === 'ExportAs') return emit({ event: 'Exported', path: `/tmp/exports/q3-strategy.${m.format === 'notion' ? 'zip' : m.format}`, warnings: [] });
           if (m.command === 'DocImportAsset') return emit({ event: 'Asset', src: 'assets/pasted.png' });
           if (m.command === 'Reveal') return emit({ event: 'Revealed' });
           return emit(current());

@@ -1569,7 +1569,9 @@ impl ToolBox {
             "json".to_string()
         } else {
             match destination.extension().and_then(|e| e.to_str()) {
-                Some("zip") => "png".to_string(),
+                Some(extension) if extension.eq_ignore_ascii_case("zip") => {
+                    if Self::is_doc(v) { "notion" } else { "png" }.to_string()
+                }
                 Some(extension) => extension.to_ascii_lowercase(),
                 None => bail!("the destination needs an extension: .pptx, .pdf, .docx, .md …"),
             }

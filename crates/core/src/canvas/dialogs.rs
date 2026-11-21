@@ -236,7 +236,7 @@ pub fn save_filter(extension: &str) -> Vec<Filter> {
         "xlsx" => ("Excel", &["xlsx"]),
         "docx" => ("Word", &["docx"]),
         "pdf" => ("PDF", &["pdf"]),
-        "zip" => ("PNG images (zip)", &["zip"]),
+        "zip" => ("ZIP archive", &["zip"]),
         "html" => ("Web page", &["html"]),
         "md" => ("Markdown", &["md"]),
         "png" => ("PNG image", &["png"]),

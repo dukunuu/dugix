@@ -461,7 +461,7 @@ Object.assign(tests, {
     await page.getByRole('button', { name: 'Export' }).click();
     // Without a template there is no template choice at all.
     const items = await page.locator('.export-pop .menu-row:visible').allTextContents();
-    assert.deepEqual(items, ['Word document.docx', 'PDF.pdf', 'Markdown.md', 'Web page.html']);
+    assert.deepEqual(items, ['Word document.docx', 'PDF.pdf', 'Markdown.md', 'Web page.html', 'Notion import.zip']);
     await shot(page, 'doc-export');
     await page.locator('.export-pop .menu-row', { hasText: 'Markdown' }).click();
     await page.locator('.doc-toast', { hasText: 'Exported q3-strategy.md' }).waitFor();
@@ -982,7 +982,7 @@ Object.assign(tests, {
     await page.locator('.lib-toast').getByRole('button', { name: 'Reveal' }).waitFor();
     menu = await menuFor('Q3 strategy');
     await menu.getByRole('menuitem', { name: 'Export' }).click();
-    assert.deepEqual(await menu.locator('.sub').allTextContents(), ['Word.docx', 'PDF.pdf', 'Markdown.md', 'Web page.html']);
+    assert.deepEqual(await menu.locator('.sub').allTextContents(), ['Word.docx', 'PDF.pdf', 'Markdown.md', 'Web page.html', 'Notion import.zip']);
     await page.keyboard.press('Escape');
     // Delete asks first.
     menu = await menuFor('Launch v2');
@@ -1081,6 +1081,27 @@ Object.assign(tests, {
     await page.waitForTimeout(100);
     assert.equal(await page.locator('.doc-toast').isVisible(), false);
     assert.equal(await page.evaluate(() => window.__mock.undoDepth), 0);
+    await page.close();
+  },
+});
+Object.assign(tests, {
+  async exportsForNotion() {
+    const page = await open('dark', undefined, { scripts: [libraryMock] });
+    const exportButton = page.getByRole('button', { name: 'Export', exact: true });
+    const menu = page.locator('.export-pop');
+    const notion = menu.getByRole('menuitem', { name: /Notion import/ });
+    const message = 'Notion → Settings → Import → ZIP';
+
+    await exportButton.click();
+    await notion.click();
+    await page.locator('.doc-toast', { hasText: `Exported Export.zip · ${message}` }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__library.commands.at(-1)), { command: 'ExportAs', format: 'notion' });
+
+    await exportButton.click();
+    await menu.getByRole('menuitemcheckbox', { name: /without asking/ }).click();
+    await notion.click();
+    await page.locator('.doc-toast', { hasText: `Exported q3-strategy.zip · ${message}` }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__mock.commands.filter(c => c.command === 'DocExport').at(-1)), { command: 'DocExport', format: 'notion' });
     await page.close();
   },
 });

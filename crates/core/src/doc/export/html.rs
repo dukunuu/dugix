@@ -179,6 +179,42 @@ pub fn export(doc: &Doc, assets: Option<&Path>, warnings: &mut Vec<String>) -> R
     for key in ["accent", "accent2", "accent3", "muted", "fg"] {
         let _ = write!(css, ".hl-{key}{{color:{}}}", c(key));
     }
+    let body = render_body(doc, &theme, warnings, Target::Standalone, |media| {
+        Ok(match media {
+            Media::Image(src) => crate::deck::render::image_data(src, assets)
+                .map(|data| format!("data:image/png;base64,{data}")),
+            Media::Chart(svg) => {
+                let data = base64::engine::general_purpose::STANDARD.encode(svg);
+                Some(format!("data:image/svg+xml;base64,{data}"))
+            }
+        })
+    })?;
+    Ok(format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><style>{css}</style></head><body>{body}</body></html>",
+        escape(&doc.title)
+    ))
+}
+
+pub(super) enum Media<'a> {
+    Image(&'a str),
+    Chart(&'a str),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Target {
+    Standalone,
+    Notion,
+}
+
+/// Share the semantic document markup; choose how the target packages media.
+#[allow(clippy::too_many_lines)]
+pub(super) fn render_body(
+    doc: &Doc,
+    theme: &crate::deck::Theme,
+    warnings: &mut Vec<String>,
+    target: Target,
+    mut media_src: impl FnMut(Media<'_>) -> Result<Option<String>>,
+) -> Result<String> {
     let mut body = String::new();
     for block in &doc.blocks {
         let id = escape(&block.id);
@@ -195,6 +231,9 @@ pub fn export(doc: &Doc, assets: Option<&Path>, warnings: &mut Vec<String>) -> R
             Kind::Quote { text } => {
                 let _ = write!(body, "<blockquote id=\"{id}\">{}</blockquote>", rich(text));
             }
+            Kind::Callout { text, .. } if target == Target::Notion => {
+                let _ = write!(body, "<blockquote id=\"{id}\">{}</blockquote>", rich(text));
+            }
             Kind::Callout { text, tone } => {
                 let _ = write!(
                     body,
@@ -208,7 +247,11 @@ pub fn export(doc: &Doc, assets: Option<&Path>, warnings: &mut Vec<String>) -> R
                     body,
                     "<pre id=\"{id}\"><code class=\"language-{}\">{}</code></pre>",
                     escape(lang),
-                    highlighted(text, lang)
+                    if target == Target::Notion {
+                        escape(text)
+                    } else {
+                        highlighted(text, lang)
+                    }
                 );
             }
             Kind::List { items, ordered } => {
@@ -262,11 +305,12 @@ pub fn export(doc: &Doc, assets: Option<&Path>, warnings: &mut Vec<String>) -> R
                     super::super::model::ImageWidth::Full => "full",
                 };
                 let _ = write!(body, "<figure id=\"{id}\" class=\"{class}\">");
-                if let Some(data) = crate::deck::render::image_data(src, assets) {
+                if let Some(src) = media_src(Media::Image(src))? {
                     let _ = write!(
                         body,
-                        "<img alt=\"{}\" src=\"data:image/png;base64,{data}\">",
-                        escape(alt)
+                        "<img alt=\"{}\" src=\"{}\">",
+                        escape(alt),
+                        escape(&src)
                     );
                 } else {
                     warnings.push(format!("{id}: image unavailable; exported alt text."));
@@ -279,27 +323,38 @@ pub fn export(doc: &Doc, assets: Option<&Path>, warnings: &mut Vec<String>) -> R
             }
             Kind::Chart { chart } => {
                 let mut chart_svg = String::new();
+                if target == Target::Notion {
+                    let background = escape(&crate::deck::text::color(theme, "bg"));
+                    let _ = write!(
+                        chart_svg,
+                        "<rect width=\"320\" height=\"180\" fill=\"{background}\"/>"
+                    );
+                }
                 crate::deck::render::chart(
                     &mut chart_svg,
                     chart.chart,
                     &chart.labels,
                     &chart.series,
-                    &theme,
+                    theme,
                 );
                 let image = format!(
                     "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"360\" viewBox=\"0 0 320 180\">{chart_svg}</svg>"
                 );
-                let data = base64::engine::general_purpose::STANDARD.encode(image);
-                let _ = write!(
-                    body,
-                    "<figure id=\"{id}\"><img alt=\"Chart\" src=\"data:image/svg+xml;base64,{data}\"></figure>"
-                );
+                if let Some(src) = media_src(Media::Chart(&image))? {
+                    let _ = write!(
+                        body,
+                        "<figure id=\"{id}\"><img alt=\"Chart\" src=\"{}\"></figure>",
+                        escape(&src)
+                    );
+                }
             }
             Kind::Divider => {
                 let _ = write!(body, "<hr id=\"{id}\">");
             }
             Kind::PageBreak => {
-                let _ = write!(body, "<div id=\"{id}\" class=\"page-break\"></div>");
+                if target == Target::Standalone {
+                    let _ = write!(body, "<div id=\"{id}\" class=\"page-break\"></div>");
+                }
             }
             Kind::Toc => {
                 let _ = write!(body, "<nav id=\"{id}\" aria-label=\"Contents\"><ol>");
@@ -326,10 +381,7 @@ pub fn export(doc: &Doc, assets: Option<&Path>, warnings: &mut Vec<String>) -> R
         }
         body.push_str("</ol></aside>");
     }
-    Ok(format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><style>{css}</style></head><body>{body}</body></html>",
-        escape(&doc.title)
-    ))
+    Ok(body)
 }
 
 fn tone_name(tone: Tone) -> &'static str {

@@ -304,7 +304,7 @@ fn e_asks_for_a_format_then_exports_through_the_save_dialog() {
     f.ctrl('e');
     let screen = f.screen(100, 22);
     assert!(
-        screen.contains("w docx · f pdf · m md · h html · Esc back"),
+        screen.contains("w docx · f pdf · m md · h html · n notion · Esc back"),
         "{screen}"
     );
     f.press('w');

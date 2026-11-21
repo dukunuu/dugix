@@ -125,4 +125,15 @@ async fn a_doc_exports_to_a_path_the_user_gave_with_markdown_images_beside_it() 
     .await;
     assert!(done.starts_with("exported"), "{done}");
     assert!(std::fs::read_to_string(&md).unwrap().contains("Hello."));
+
+    let zip = folder.join("memo.zip");
+    user_said(&f, &format!("export to {}", zip.display()));
+    let done = call(
+        &f,
+        "export",
+        json!({"path": "docs/memo.doc.json", "format": zip.to_string_lossy()}),
+    )
+    .await;
+    assert!(done.starts_with("exported"), "{done}");
+    assert_eq!(&std::fs::read(&zip).unwrap()[..2], b"PK");
 }

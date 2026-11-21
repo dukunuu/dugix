@@ -149,12 +149,11 @@ pub fn import_space_image(src: &str, space_files: &Path, assets: &Path) -> Resul
     store_image_bytes(&bytes, src, &stem, assets).map(Some)
 }
 
-/// Store `bytes` in the deck's `assets/` under a content-addressed name; the same
-/// bytes always give the same path. `label` names the source in errors.
+/// Check image bytes by content and return their file extension.
 ///
 /// # Errors
-/// When the bytes are not an acceptable image, or cannot be written.
-pub fn store_image_bytes(bytes: &[u8], label: &str, stem: &str, assets: &Path) -> Result<String> {
+/// If the image has an unsupported format or exceeds the size limits.
+pub(crate) fn image_extension(bytes: &[u8], label: &str) -> Result<&'static str> {
     ensure!(
         bytes.len() as u64 <= MAX_IMAGE_BYTES,
         "{label} is {} MB; images can be at most {} MB",
@@ -173,6 +172,16 @@ pub fn store_image_bytes(bytes: &[u8], label: &str, stem: &str, assets: &Path) -
         w.max(h) <= MAX_SIDE && w > 0 && h > 0,
         "{label} is {w}x{h} px; at most {MAX_SIDE} px on a side"
     );
+    Ok(extension)
+}
+
+/// Store `bytes` in the deck's `assets/` under a content-addressed name; the same
+/// bytes always give the same path. `label` names the source in errors.
+///
+/// # Errors
+/// When the bytes are not an acceptable image, or cannot be written.
+pub fn store_image_bytes(bytes: &[u8], label: &str, stem: &str, assets: &Path) -> Result<String> {
+    let extension = image_extension(bytes, label)?;
     let digest = Sha256::digest(bytes);
     let sha8 = digest.iter().take(4).fold(String::new(), |mut hex, b| {
         let _ = write!(hex, "{b:02x}");
