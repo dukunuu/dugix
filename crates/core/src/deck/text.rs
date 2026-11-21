@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
+use std::io::Read as _;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -241,13 +242,17 @@ pub fn deck_fonts(theme: &Theme, assets: Option<&Path>) -> Arc<usvg::fontdb::Dat
         };
         if !path.starts_with(&root)
             || !loadable_font(&file.file)
-            || std::fs::metadata(&path).map_or(true, |m| m.len() > MAX_FONT_FILE as u64)
+            || std::fs::metadata(&path)
+                .map_or(true, |m| !m.is_file() || m.len() > MAX_FONT_FILE as u64)
         {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&path) else {
+        let mut bytes = Vec::new();
+        let read = std::fs::File::open(&path)
+            .and_then(|file| file.take(MAX_FONT_FILE as u64 + 1).read_to_end(&mut bytes));
+        if read.is_err() || bytes.len() > MAX_FONT_FILE {
             continue;
-        };
+        }
         let ids = db.load_font_source(usvg::fontdb::Source::Binary(Arc::new(bytes)));
         for id in ids {
             let Some(mut info) = db.face(id).cloned() else {
