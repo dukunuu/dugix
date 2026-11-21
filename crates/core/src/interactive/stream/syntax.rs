@@ -174,7 +174,7 @@ impl Reader<'_> {
         if self.take("!") {
             return Ok(Expr::Unary('!', Box::new(self.expression(8, depth + 1)?)));
         }
-        if self.take("-") {
+        if self.take("-") || self.take("−") {
             return Ok(Expr::Unary('-', Box::new(self.expression(8, depth + 1)?)));
         }
         if first.is_ascii_digit() {
@@ -238,14 +238,15 @@ impl Reader<'_> {
         loop {
             self.space();
             let operator = [
-                "||", "&&", "==", "!=", ">=", "<=", ">", "<", "+", "-", "*", "/", "%",
+                "||", "&&", "==", "!=", ">=", "<=", ">", "<", "+", "-", "−", "*", "/", "%",
             ]
             .into_iter()
             .find(|op| self.rest().starts_with(op));
             let Some(operator) = operator else {
                 break;
             };
-            let precedence = match operator {
+            let normalized = if operator == "−" { "-" } else { operator };
+            let precedence = match normalized {
                 "||" => 1,
                 "&&" => 2,
                 "==" | "!=" => 3,
@@ -258,7 +259,7 @@ impl Reader<'_> {
             }
             self.offset += operator.len();
             let right = self.expression(precedence + 1, depth + 1)?;
-            left = Expr::Binary(operator.into(), Box::new(left), Box::new(right));
+            left = Expr::Binary(normalized.into(), Box::new(left), Box::new(right));
         }
         if minimum == 0 && self.take("?") {
             let yes = self.expression(0, depth + 1)?;
@@ -279,7 +280,7 @@ fn spend_postfix(budget: &mut usize) -> Result<()> {
 /// Byte offsets where an unfinished statement can be cut back to a whole
 /// argument: before each `,` or operator, after each opening bracket, never
 /// inside a string or comment, and only inside brackets still open at the end.
-pub(super) fn argument_cuts(source: &str) -> Vec<usize> {
+pub(super) fn argument_cuts(source: &str, recent: usize) -> Vec<usize> {
     // (offset, index of the bracket that encloses it)
     let mut cuts: Vec<(usize, usize)> = Vec::new();
     let mut open: Vec<(usize, char)> = Vec::new();
@@ -308,9 +309,16 @@ pub(super) fn argument_cuts(source: &str) -> Vec<usize> {
                     quote = Some(ch);
                     quote_start = index + 1;
                 }
-                ',' | '+' | '-' | '*' | '/' | '%' | '<' | '>' | '=' | '!' | '&' | '|' | '?' => {
+                ',' | '+' | '-' | '−' | '*' | '/' | '%' | '<' | '>' | '=' | '!' | '&' | '|'
+                | '?' => {
                     if let Some(&(bracket, _)) = open.last() {
                         cuts.push((index, bracket));
+                    }
+                    if matches!(
+                        (ch, chars.peek().map(|&(_, next)| next)),
+                        ('=' | '!' | '<' | '>', Some('=')) | ('&', Some('&')) | ('|', Some('|'))
+                    ) {
+                        chars.next();
                     }
                 }
                 '(' | '[' | '{' => {
@@ -333,10 +341,24 @@ pub(super) fn argument_cuts(source: &str) -> Vec<usize> {
     {
         cuts.push((quote_start + template, bracket));
     }
-    cuts.into_iter()
+    let open_cuts: Vec<_> = cuts
+        .into_iter()
         .filter(|(_, bracket)| open.iter().any(|(still, _)| still == bracket))
-        .map(|(cut, _)| cut)
-        .collect()
+        .collect();
+    let mut selected: Vec<usize> = open_cuts
+        .iter()
+        .rev()
+        .take(recent)
+        .map(|&(cut, _)| cut)
+        .collect();
+    for &(bracket, _) in open.iter().rev() {
+        if let Some(&(cut, _)) = open_cuts.iter().rev().find(|(_, b)| *b == bracket) {
+            selected.push(cut);
+        }
+    }
+    selected.sort_unstable_by(|a, b| b.cmp(a));
+    selected.dedup();
+    selected
 }
 
 fn closing(open: char) -> char {

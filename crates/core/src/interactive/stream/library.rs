@@ -552,11 +552,9 @@ impl Context<'_> {
         self.budget -= 1;
         match expression {
             Expr::State(name) => Ok(Some(format!("{{{{{name}}}}}").into())),
-            Expr::Binary(operator, left, right) if operator == "+" => {
-                ensure!(
-                    self.is_textual(left, 0) || self.is_textual(right, 0),
-                    "numeric arithmetic in text is unsupported; use Progress/Bars or a scalar state value"
-                );
+            Expr::Binary(operator, left, right)
+                if operator == "+" && (self.is_textual(left, 0) || self.is_textual(right, 0)) =>
+            {
                 let Some(left) = self.template(left, depth + 1)? else {
                     return Ok(None);
                 };
@@ -648,35 +646,7 @@ impl Context<'_> {
             if optional && matches!(expression, Expr::Literal(Value::Null)) {
                 continue;
             }
-            let value = if key == "key" || key == "select" {
-                Some(Self::binding(expression)?.into())
-            } else if matches!(
-                key,
-                "title"
-                    | "subtitle"
-                    | "text"
-                    | "label"
-                    | "badge"
-                    | "by"
-                    | "delta"
-                    | "submit_label"
-                    | "time"
-                    | "name"
-                    | "explain"
-                    | "placeholder"
-                    | "hint"
-            ) || matches!(
-                (name, key),
-                ("Stat" | "Number", "value") | ("Question", "answer")
-            ) {
-                self.template(expression, depth + 1)?
-            } else if key == "rules" {
-                self.lower(expression, depth + 1)?
-                    .map(|value| crate::interactive::eval(&value, &self.state, &mut 1024))
-                    .transpose()?
-            } else {
-                self.lower(expression, depth + 1)?
-            };
+            let value = self.field_value(name, key, expression, depth)?;
             let Some(mut value) = value else {
                 if optional {
                     continue;
@@ -711,6 +681,98 @@ impl Context<'_> {
             );
         }
         Ok(Some(object.into()))
+    }
+    fn field_value(
+        &mut self,
+        name: &str,
+        key: &str,
+        expression: &Expr,
+        depth: usize,
+    ) -> Result<Option<Value>> {
+        if key == "key" || key == "select" {
+            return Ok(Some(Self::binding(expression)?.into()));
+        }
+        if matches!(
+            key,
+            "title"
+                | "subtitle"
+                | "text"
+                | "label"
+                | "badge"
+                | "by"
+                | "delta"
+                | "submit_label"
+                | "time"
+                | "name"
+                | "explain"
+                | "placeholder"
+                | "hint"
+        ) || matches!(
+            (name, key),
+            ("Stat" | "Number", "value") | ("Question", "answer")
+        ) {
+            return self.template(expression, depth + 1);
+        }
+        if key == "rules" {
+            return self
+                .lower(expression, depth + 1)?
+                .map(|value| crate::interactive::eval(&value, &self.state, &mut 1024))
+                .transpose();
+        }
+        if matches!(
+            (name, key),
+            ("Table", "columns" | "rows_data") | ("Kv", "items")
+        ) {
+            return self
+                .lower(expression, depth + 1)?
+                .map(|value| self.resolve_cells(value, key != "columns"))
+                .transpose();
+        }
+        self.lower(expression, depth + 1)
+    }
+    fn resolve_cells(&self, mut value: Value, nested: bool) -> Result<Value> {
+        if value.is_object() {
+            value = crate::interactive::eval(&value, &self.state, &mut 4096)?;
+        }
+        let Value::Array(items) = value else {
+            return Ok(value);
+        };
+        if !nested {
+            return items
+                .into_iter()
+                .map(|cell| self.resolve_cell(cell))
+                .collect::<Result<Vec<_>>>()
+                .map(Value::Array);
+        }
+        items
+            .into_iter()
+            .map(|row| {
+                let row = if row.is_object() {
+                    crate::interactive::eval(&row, &self.state, &mut 1024)?
+                } else {
+                    row
+                };
+                match row {
+                    Value::Array(cells) => cells
+                        .into_iter()
+                        .map(|cell| self.resolve_cell(cell))
+                        .collect::<Result<Vec<_>>>()
+                        .map(Value::Array),
+                    other => Ok(other),
+                }
+            })
+            .collect::<Result<Vec<_>>>()
+            .map(Value::Array)
+    }
+    fn resolve_cell(&self, cell: Value) -> Result<Value> {
+        match cell {
+            Value::String(_) | Value::Array(_) => Ok(cell),
+            Value::Object(_) => {
+                let value = crate::interactive::eval(&cell, &self.state, &mut 1024)?;
+                Ok(Value::String(crate::interactive::scalar_text(&value)))
+            }
+            other => Ok(Value::String(crate::interactive::scalar_text(&other))),
+        }
     }
     /// Store lowered steps (one step or an `Action` list) as a named action.
     fn register_action(&mut self, value: Value) -> Result<String> {

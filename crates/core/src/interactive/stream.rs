@@ -59,10 +59,8 @@ impl StreamParser {
             // The unfinished statement is often mid-token, so also try it cut
             // back to each argument boundary and keep the longest that shows the most.
             let whole = (format!("{tail}{suffix}"), suffix.is_empty());
-            let trimmed = syntax::argument_cuts(tail)
+            let trimmed = syntax::argument_cuts(tail, MAX_BACKOFF)
                 .into_iter()
-                .rev()
-                .take(MAX_BACKOFF)
                 .map(|cut| {
                     let tail = &tail[..cut];
                     (format!("{tail}{}", syntax::boundaries(tail).1), false)

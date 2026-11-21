@@ -219,11 +219,137 @@ fn every_terminal_component_has_a_native_positional_contract() {
 
 #[test]
 fn text_never_silently_concatenates_numeric_arithmetic() {
-    let source = "root = Panel(\"Numbers\", [Text($a + $b)])\n$a = 1\n$b = 2";
-    let errors = Document::check(source).unwrap_err();
-    assert!(errors[0].message.contains("numeric arithmetic in text"));
-    let source = "root = Panel(\"Numbers\", [Text(\"Sum: \" + ($a + $b))])\n$a = 1\n$b = 2";
-    assert!(Document::check(source).is_err());
+    let source = "root = Panel(\"Numbers\", [Text($a + $b), Text(\"Sum: \" + ($a + $b)), Buttons([Button(\"Bump\", @Set($a, 5))])])\n$a = 1\n$b = 2";
+    let mut session = Session::new(Document::parse(source).unwrap()).unwrap();
+    let text_at = |session: &Session, index: usize| {
+        let Node::Text { text, .. } = &session.document().nodes()[index] else {
+            panic!("text")
+        };
+        session.text(text).unwrap()
+    };
+    assert_eq!(text_at(&session, 0), "3");
+    assert_eq!(text_at(&session, 1), "Sum: 3");
+    session.activate_button(2, 0).unwrap();
+    assert_eq!(text_at(&session, 0), "7");
+    assert_eq!(text_at(&session, 1), "Sum: 7");
+
+    assert!(
+        Document::check("root = Panel(\"Bad\", [Progress(\"Bad\", \"1\" + \"2\", 10)])").is_err()
+    );
+    assert!(Document::check("root = Panel(\"Bad\", [Text(true + 1)])").is_err());
+}
+
+#[test]
+fn watchlist_panel_parses_streams_and_updates_interactively() {
+    let source = r#"root = Panel("Tonight’s watchlist", [runtime, room, lineup, budget, films])
+
+$sunrise = 1
+$perfect = 0
+$lola = 0
+$budget = 210
+
+runtime = Number(101 * $sunrise + 124 * $perfect + 81 * $lola, "minutes queued")
+room = Text(@If(
+  101 * $sunrise + 124 * $perfect + 81 * $lola > $budget,
+  (101 * $sunrise + 124 * $perfect + 81 * $lola − $budget) + " min over budget",
+  ($budget − 101 * $sunrise − 124 * $perfect − 81 * $lola) + " min left"
+))
+lineup = Table(["Film", "Runtime", "Watchlist"], [
+  ["Before Sunrise", "101 min", @If($sunrise == 1, "Queued", "–")],
+  ["Perfect Days", "124 min", @If($perfect == 1, "Queued", "–")],
+  ["Run Lola Run", "81 min", @If($lola == 1, "Queued", "–")]
+])
+budget = Slider($budget, "Time available (minutes)", 90, 330, 5)
+films = Buttons([
+  Button(@If($sunrise == 1, "Remove Before Sunrise", "Add Before Sunrise"), @Set($sunrise, 1 − $sunrise), true),
+  Button(@If($perfect == 1, "Remove Perfect Days", "Add Perfect Days"), @Set($perfect, 1 − $perfect), true),
+  Button(@If($lola == 1, "Remove Run Lola Run", "Add Run Lola Run"), @Set($lola, 1 − $lola), true)
+])"#;
+    let document = Document::parse(source).unwrap();
+    assert_stream_never_regresses(source);
+
+    let mut session = Session::new(document).unwrap();
+    let assert_state = |session: &Session,
+                        number_val: &str,
+                        room_text: &str,
+                        statuses: [&str; 3],
+                        labels: [&str; 3]| {
+        let Node::Number { value, .. } = &session.document().nodes()[0] else {
+            panic!("number")
+        };
+        assert_eq!(session.text(value).unwrap(), number_val);
+        let Node::Text { text, .. } = &session.document().nodes()[1] else {
+            panic!("text")
+        };
+        assert_eq!(session.text(text).unwrap(), room_text);
+        let Node::Table { rows_data, .. } = &session.document().nodes()[2] else {
+            panic!("table")
+        };
+        let actual_statuses: Vec<_> = rows_data.iter().map(|row| row[2].as_str()).collect();
+        assert_eq!(actual_statuses, statuses);
+        let Node::Buttons { items, .. } = &session.document().nodes()[4] else {
+            panic!("buttons")
+        };
+        let actual_labels: Vec<_> = items.iter().map(|button| button.label.as_str()).collect();
+        assert_eq!(actual_labels, labels);
+    };
+
+    assert_state(
+        &session,
+        "101",
+        "109 min left",
+        ["Queued", "–", "–"],
+        [
+            "Remove Before Sunrise",
+            "Add Perfect Days",
+            "Add Run Lola Run",
+        ],
+    );
+
+    session.activate_button(4, 1).unwrap();
+    assert_state(
+        &session,
+        "225",
+        "15 min over budget",
+        ["Queued", "Queued", "–"],
+        [
+            "Remove Before Sunrise",
+            "Remove Perfect Days",
+            "Add Run Lola Run",
+        ],
+    );
+
+    for _ in 0..4 {
+        session.step(3, true).unwrap();
+    }
+    assert_state(
+        &session,
+        "225",
+        "5 min left",
+        ["Queued", "Queued", "–"],
+        [
+            "Remove Before Sunrise",
+            "Remove Perfect Days",
+            "Add Run Lola Run",
+        ],
+    );
+
+    session.activate_button(4, 0).unwrap();
+    assert_state(
+        &session,
+        "124",
+        "106 min left",
+        ["–", "Queued", "–"],
+        [
+            "Add Before Sunrise",
+            "Remove Perfect Days",
+            "Add Run Lola Run",
+        ],
+    );
+
+    let unary = Document::parse("root = Panel(\"Unary\", [Text($n)])\n$n = −5").unwrap();
+    let unary_session = Session::new(unary).unwrap();
+    assert_eq!(unary_session.value("n"), "-5");
 }
 
 #[test]

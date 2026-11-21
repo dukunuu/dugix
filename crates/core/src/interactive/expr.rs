@@ -331,7 +331,13 @@ pub(super) fn eval(value: &Value, state: &Map<String, Value>, budget: &mut usize
         "or" => json!(boolean(&left)? || boolean(&right)?),
         "lt" => json!(number(&left)? < number(&right)?),
         "gt" => json!(number(&left)? > number(&right)?),
-        "add" => json!(number(&left)? + number(&right)?),
+        "add" => {
+            if left.is_string() || right.is_string() {
+                Value::String(format!("{}{}", scalar_text(&left), scalar_text(&right)))
+            } else {
+                json!(number(&left)? + number(&right)?)
+            }
+        }
         "sub" => json!(number(&left)? - number(&right)?),
         "mul" => json!(number(&left)? * number(&right)?),
         "div" | "mod" => {
