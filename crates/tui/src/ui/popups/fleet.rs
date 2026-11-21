@@ -22,6 +22,7 @@ use super::chrome::{self, PopupFrame, ctrl, hint, keys};
 mod merge_error;
 mod panes;
 mod review;
+mod selection;
 
 /// The shared frame for Agents and the Fleet board, including its launcher.
 const BOARD: (u16, u16) = (92, 86);
@@ -61,9 +62,10 @@ pub struct FleetPopup {
     /// An agent's diff and check, when one is being reviewed.
     pub review: Option<review::Review>,
     merge_error: Option<merge_error::MergeError>,
-    /// Where each agent's terminal was drawn last frame, framed and its
-    /// screen inside, for the mouse.
-    pub panes: std::cell::RefCell<Vec<(Rect, Rect, u64)>>,
+    /// Where each agent's terminal was drawn last frame, including the visible cells.
+    panes: std::cell::RefCell<Vec<panes::PaintedPane>>,
+    selection: Option<selection::Selection>,
+    copy_feedback: String,
     /// The grid's columns last frame, for the arrows.
     pub grid_cols: std::cell::Cell<usize>,
 }
@@ -241,6 +243,8 @@ pub fn attach_newest(app: &mut AppView) {
 fn attach(app: &mut AppView, id: u64) {
     app.fleet.scroll(id, 0);
     app.fleet_view.attached = Some(id);
+    app.fleet_view.selection = None;
+    app.fleet_view.copy_feedback.clear();
 }
 
 /// The projects agents were started for, in the order they first appeared.
@@ -581,7 +585,7 @@ fn board_chrome(app: &AppView, rows: &[AgentInfo]) -> Chrome {
             vec![
                 hint(ctrl(']'), "stop typing"),
                 hint("Shift+PgUp", "scroll"),
-                hint("wheel", "scroll"),
+                copy_hint(view),
             ],
         )
     } else {
@@ -598,6 +602,7 @@ fn board_chrome(app: &AppView, rows: &[AgentInfo]) -> Chrome {
             hint(keys::ENTER, if view.grid { "type" } else { "open" }),
             hint("v", if view.grid { "list" } else { "grid" }),
             hint("PgUp", "scroll"),
+            copy_hint(view),
             hint("d", "review"),
             hint("n", "new"),
             hint("s", "steer"),
@@ -888,17 +893,29 @@ fn render_grid(f: &mut Frame, app: &AppView) {
     }
 }
 
+fn copy_hint(view: &FleetPopup) -> chrome::Hint {
+    if view.copy_feedback.is_empty() {
+        hint("drag", "copy")
+    } else {
+        hint(view.copy_feedback.clone(), "")
+    }
+}
+
 fn render_terminal(f: &mut Frame, app: &AppView, agent: &AgentInfo) {
     let area = chrome::popup_area(app, f.area(), "fleet-term", TERMINAL);
     let live = agent.state.live();
     let hints = if live {
         vec![
             hint("Shift+PgUp", "scroll"),
-            hint("wheel", "scroll"),
+            copy_hint(&app.fleet_view),
             hint(ctrl(']'), "detach"),
         ]
     } else {
-        vec![hint("PgUp", "scroll"), hint(keys::ESC, "back")]
+        vec![
+            hint("PgUp", "scroll"),
+            copy_hint(&app.fleet_view),
+            hint(keys::ESC, "back"),
+        ]
     };
     let mut title = format!("{}{SEP}{}", agent.name(), agent.state.label());
     if let Some(role) = &agent.role {
@@ -922,15 +939,7 @@ fn render_terminal(f: &mut Frame, app: &AppView, agent: &AgentInfo) {
         },
         app,
     );
-    app.fleet.resize(agent.id, inner.height, inner.width);
-    app.fleet_view
-        .panes
-        .borrow_mut()
-        .push((inner, inner, agent.id));
-    let cursor = app
-        .fleet
-        .with_screen(agent.id, |screen| draw_screen(f, inner, screen, &app.theme))
-        .flatten();
+    let cursor = draw_pane_screen(f, app, agent.id, inner, inner);
     if let Some(cursor) = cursor.filter(|_| live && back == 0) {
         f.set_cursor_position(cursor);
     }
@@ -944,8 +953,50 @@ const fn color(color: TermColor, default: Color) -> Color {
     }
 }
 
-/// Copy the agent's screen into `area`, returning where its cursor shows.
-fn draw_screen(f: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) -> Option<Position> {
+/// Paint and retain exactly the same cells for the next mouse gesture.
+fn draw_pane_screen(
+    f: &mut Frame,
+    app: &AppView,
+    id: u64,
+    frame: Rect,
+    area: Rect,
+) -> Option<Position> {
+    app.fleet.resize(id, area.height, area.width);
+    let selection = app
+        .fleet_view
+        .selection
+        .as_ref()
+        .filter(|s| s.id == id && s.area == area);
+    let (screen, cells) = if let Some(selection) = selection {
+        (
+            std::sync::Arc::clone(&selection.screen),
+            selection.dragged.then(|| selection.cells()),
+        )
+    } else {
+        let screen = app
+            .fleet
+            .with_screen(id, |s| selection::Viewport::capture(s, area))?;
+        (std::sync::Arc::new(screen), None)
+    };
+    draw_screen(f, area, &screen, &app.theme, cells.as_ref());
+    let cursor = selection.is_none().then_some(screen.cursor).flatten();
+    app.fleet_view.panes.borrow_mut().push(panes::PaintedPane {
+        id,
+        frame,
+        area,
+        screen,
+    });
+    cursor
+}
+
+/// Draw the captured cells with the drag highlight, if any.
+fn draw_screen(
+    f: &mut Frame,
+    area: Rect,
+    screen: &selection::Viewport,
+    theme: &Theme,
+    selection: Option<&selection::CellRange>,
+) {
     let buffer = f.buffer_mut();
     for row in 0..area.height {
         for col in 0..area.width {
@@ -969,6 +1020,12 @@ fn draw_screen(f: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) -> Opt
                     style = style.add_modifier(modifier);
                 }
             }
+            if selection.is_some_and(|cells| cells.contains(&(row, col))) {
+                style = style
+                    .fg(theme.fg)
+                    .bg(theme.selection)
+                    .remove_modifier(Modifier::REVERSED | Modifier::DIM);
+            }
             if let Some(target) = buffer.cell_mut((area.x + col, area.y + row)) {
                 target.set_symbol(if cell.has_contents() {
                     cell.contents()
@@ -979,9 +1036,11 @@ fn draw_screen(f: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) -> Opt
             }
         }
     }
-    let (row, col) = screen.cursor_position();
-    (!screen.hide_cursor() && row < area.height && col < area.width)
-        .then(|| Position::new(area.x + col, area.y + row))
+}
+
+/// Discard an unfinished drag when focus or terminal geometry changes.
+pub(crate) fn cancel_selection(app: &mut AppView) {
+    app.fleet_view.selection = None;
 }
 
 /// The mouse over the fleet; `false` leaves it to the list.
@@ -1009,6 +1068,8 @@ pub fn paste(app: &mut AppView, text: &str) -> bool {
     if !captures(app) {
         return false;
     }
+    app.fleet_view.selection = None;
+    app.fleet_view.copy_feedback.clear();
     if let Some(id) = app.fleet_view.attached
         && let Err(error) = app.fleet.paste(id, text)
     {
@@ -1075,6 +1136,8 @@ pub fn encode_key(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
 
 #[allow(clippy::too_many_lines)] // dispatch: one arm per key, same as the board always was
 pub fn handle_key(app: &mut AppView, key: KeyEvent) -> Result<()> {
+    app.fleet_view.selection = None;
+    app.fleet_view.copy_feedback.clear();
     if app.fleet_view.section == Section::Runs {
         if app.fleet_view.run_open.is_some() {
             runs_transcript_key(app, key);
@@ -1635,6 +1698,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dragging_over_the_fleet_terminal_highlights_and_copies_text() {
+        use crossterm::event::{MouseButton::Left, MouseEventKind as Mouse};
+
+        let mut app = crate::ui::popups::tests::test_app();
+        app.clipboard = None;
+        let id = app.fleet
+            .spawn(
+                "",
+                script("host", r"stty -echo; printf 'prefix DEMO-CODE suffix'; read a; printf '\r\033[Knew-output'; read a"),
+            )
+            .unwrap();
+        attach_newest(&mut app);
+        until(&app, "terminal text", |app| {
+            screen(app, 110, 30).contains("prefix DEMO-CODE suffix")
+        })
+        .await;
+        let area = app.fleet_view.panes.borrow()[0].area;
+        let (first, last) = (area.x + 7, area.x + 15);
+        // The PTY can advance between the frame the user saw and their press.
+        app.fleet.write(id, b"\n").unwrap();
+        until(&app, "new output without a redraw", |app| {
+            app.fleet
+                .with_screen(id, |screen| screen.contents().contains("new-output"))
+                == Some(true)
+        })
+        .await;
+        wheel(&mut app, Mouse::Down(Left), last, area.y);
+        wheel(&mut app, Mouse::Drag(Left), first, area.y);
+        assert_eq!(
+            app.fleet_view.selection.as_ref().unwrap().text(),
+            "DEMO-CODE"
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+        terminal.draw(|f| render(f, &app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(first, area.y)].bg, app.theme.selection);
+        assert_eq!(buffer[(last, area.y)].bg, app.theme.selection);
+        assert_ne!(buffer[(first - 1, area.y)].bg, app.theme.selection);
+        assert_ne!(buffer[(last + 1, area.y)].bg, app.theme.selection);
+
+        wheel(&mut app, Mouse::Up(Left), first, area.y);
+        assert!(screen(&app, 110, 30).contains("clipboard unavailable"));
+        app.fleet.shutdown();
+    }
+
+    #[tokio::test]
     async fn the_grid_shows_every_agent_with_its_role_and_scrolls_under_the_wheel() {
         use crossterm::event::{MouseButton, MouseEventKind};
         let mut app = crate::ui::popups::tests::test_app();
@@ -1675,30 +1785,32 @@ mod tests {
         assert_eq!(app.fleet_view.panes.borrow().len(), 2);
 
         // The wheel scrolls the terminal under it, and only that one.
-        let (tile, _, id) = app
+        let tile = app
             .fleet_view
             .panes
             .borrow()
             .iter()
-            .copied()
-            .find(|(_, _, id)| *id == tests)
+            .find(|pane| pane.id == tests)
+            .map(|pane| pane.frame)
             .unwrap();
         let (x, y) = (tile.x + 2, tile.y + 2);
         for _ in 0..4 {
             wheel(&mut app, MouseEventKind::ScrollUp, x, y);
         }
-        assert_eq!(panes::scrolled(&app, id), 12);
+        assert_eq!(panes::scrolled(&app, tests), 12);
         assert_eq!(panes::scrolled(&app, review), 0);
         assert!(screen(&app, 160, 40).contains("12 rows back"));
         wheel(&mut app, MouseEventKind::ScrollDown, x, y);
-        assert_eq!(panes::scrolled(&app, id), 9);
+        assert_eq!(panes::scrolled(&app, tests), 9);
 
         // A click picks a tile, a second types into it in place.
-        wheel(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
-        wheel(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        for _ in 0..2 {
+            wheel(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+            wheel(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        }
         assert_eq!(app.fleet_view.attached, Some(tests));
         assert!(app.fleet_view.grid, "typing stays in the grid");
-        assert_eq!(panes::scrolled(&app, id), 0, "typing follows the output");
+        assert_eq!(panes::scrolled(&app, tests), 0, "typing follows the output");
         assert!(captures(&app));
         assert!(screen(&app, 160, 40).contains("stop typing"));
         handle_key(

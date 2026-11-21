@@ -172,7 +172,11 @@ async fn run_loop(
                     }
                 }
                 Some(Ok(Event::FocusGained)) => app.interactive.window_focus(true),
-                Some(Ok(Event::FocusLost)) => app.interactive.window_focus(false),
+                Some(Ok(Event::FocusLost)) => {
+                    app.interactive.window_focus(false);
+                    ui::popups::fleet::cancel_selection(app);
+                }
+                Some(Ok(Event::Resize(..))) => ui::popups::fleet::cancel_selection(app),
                 Some(Ok(Event::Mouse(m))) => {
                     let size = terminal.size()?;
                     if let Err(e) = handle_mouse(app, m, Rect::new(0, 0, size.width, size.height)) {

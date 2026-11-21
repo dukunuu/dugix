@@ -1,6 +1,8 @@
 //! Agents' terminals drawn side by side: the live preview beside the board,
 //! the grid of every agent at once, and the wheel scrolling them all.
 
+use std::sync::Arc;
+
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use dugix_core::fleet::{AgentInfo, MouseProtocolEncoding, MouseProtocolMode, Screen};
 use ratatui::Frame;
@@ -12,7 +14,17 @@ use ratatui::widgets::{Block, BorderType, Borders};
 use crate::app_view::AppView;
 use crate::ui::style::SEP;
 
-use super::{chrome, draw_screen, mark};
+use super::{
+    chrome, draw_pane_screen, mark,
+    selection::{Selection, Viewport},
+};
+
+pub(super) struct PaintedPane {
+    pub(super) id: u64,
+    pub(super) frame: Rect,
+    pub(super) area: Rect,
+    pub(super) screen: Arc<Viewport>,
+}
 
 /// Rows one wheel notch scrolls an agent's terminal.
 const WHEEL_STEP: isize = 3;
@@ -186,15 +198,7 @@ pub fn render_pane(
     let inner = block.inner(area);
     f.render_widget(ratatui::widgets::Clear, area);
     f.render_widget(block, area);
-    app.fleet.resize(agent.id, inner.height, inner.width);
-    app.fleet_view
-        .panes
-        .borrow_mut()
-        .push((area, inner, agent.id));
-    let cursor = app
-        .fleet
-        .with_screen(agent.id, |screen| draw_screen(f, inner, screen, theme))
-        .flatten();
+    let cursor = draw_pane_screen(f, app, agent.id, area, inner);
     cursor.filter(|_| focus == Focus::Typing && back == 0 && agent.state.live())
 }
 
@@ -205,8 +209,8 @@ fn pane_at(app: &AppView, m: MouseEvent) -> Option<u64> {
         .panes
         .borrow()
         .iter()
-        .find(|(area, ..)| area.contains(at))
-        .map(|(.., id)| *id)
+        .find(|pane| pane.frame.contains(at))
+        .map(|pane| pane.id)
 }
 
 /// Where agent `id`'s screen was drawn last frame.
@@ -215,8 +219,8 @@ fn screen_area(app: &AppView, id: u64) -> Option<Rect> {
         .panes
         .borrow()
         .iter()
-        .find(|(.., pane)| *pane == id)
-        .map(|(_, inner, _)| *inner)
+        .find(|pane| pane.id == id)
+        .map(|pane| pane.area)
 }
 
 /// What a terminal sends a program for one wheel notch at `cell` (1-based,
@@ -288,14 +292,36 @@ fn wheel(app: &mut AppView, id: u64, up: bool, m: MouseEvent) {
     }
 }
 
-/// The mouse over the fleet: the wheel scrolls the terminal under it, a
-/// click picks a tile and a second click types into it. `false` leaves the
-/// event to the list.
+/// A click picks a tile, then a click on the picked tile types into it.
+fn click(app: &mut AppView, id: u64) {
+    let view = &app.fleet_view;
+    if view.attached == Some(id) {
+        return;
+    }
+    let rows = super::rows(app);
+    if let Some(index) = rows.iter().position(|agent| agent.id == id) {
+        let picked = index == view.selected.min(rows.len().saturating_sub(1));
+        let typing = view.attached.is_some();
+        app.fleet_view.selected = index;
+        if picked || typing {
+            super::attach(app, id);
+        }
+    }
+}
+
+/// The wheel scrolls the terminal under it. A left drag copies text on release.
+/// `false` leaves the event to the list.
 pub fn mouse(app: &mut AppView, m: MouseEvent) -> bool {
     let attached = app.fleet_view.attached;
     let over = pane_at(app, m);
+    let at = Position::new(m.column, m.row);
+    let view = &mut app.fleet_view;
     match m.kind {
         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+            if view.selection.is_some() {
+                return true;
+            }
+            view.copy_feedback.clear();
             let Some(id) = over.or(attached) else {
                 return false;
             };
@@ -303,20 +329,42 @@ pub fn mouse(app: &mut AppView, m: MouseEvent) -> bool {
             true
         }
         MouseEventKind::Down(MouseButton::Left) => {
+            view.selection = None;
+            view.copy_feedback.clear();
             let Some(id) = over else {
                 return attached.is_some();
             };
-            if attached == Some(id) {
+            view.selection = view
+                .panes
+                .borrow()
+                .iter()
+                .find(|pane| pane.id == id && pane.area.contains(at))
+                .map(|pane| Selection::new(id, pane.area, Arc::clone(&pane.screen), at));
+            if view.selection.is_none() {
+                click(app, id);
+            }
+            true
+        }
+        MouseEventKind::Drag(MouseButton::Left) => {
+            if let Some(selection) = &mut view.selection {
+                selection.extend(at);
                 return true;
             }
-            let rows = super::rows(app);
-            let index = rows.iter().position(|agent| agent.id == id);
-            let picked = index == Some(app.fleet_view.selected.min(rows.len().saturating_sub(1)));
-            if let Some(index) = index {
-                app.fleet_view.selected = index;
+            attached.is_some() || over.is_some()
+        }
+        MouseEventKind::Up(MouseButton::Left) => {
+            let Some(mut selection) = view.selection.take() else {
+                return attached.is_some() || over.is_some();
+            };
+            if screen_area(app, selection.id) != Some(selection.area) {
+                return true;
             }
-            if picked || attached.is_some() {
-                super::attach(app, id);
+            selection.extend(at);
+            if selection.dragged {
+                app.fleet_view.copy_feedback =
+                    crate::composer::copy_to_clipboard(&mut app.clipboard, &selection.text());
+            } else if selection.area.contains(at) {
+                click(app, selection.id);
             }
             true
         }
