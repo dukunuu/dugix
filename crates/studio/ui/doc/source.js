@@ -144,7 +144,17 @@ export function sourceController({ ask }) {
   }
 
   input.addEventListener('keydown', e => {
-    if (!vimOn || e.isComposing) return;
+    if (e.isComposing) return;
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a') {
+      e.preventDefault();
+      // Let the textarea paint the full selection instead of Vim's block cursor.
+      mark = null;
+      input.classList.remove('vim-view');
+      input.select();
+      paint();
+      return;
+    }
+    if (!vimOn) return;
     sync();
     const before = buf.text();
     const out = vim.key(buf, { key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey });

@@ -726,6 +726,23 @@ Object.assign(tests, {
     assert.ok((await blockOf(page, 'b16')).text.startsWith('let s = "hi"; qconst growth'));
     await page.close();
   },
+  async markdownSourceSelectAllIsVisibleWithVimKeys() {
+    const page = await open('dark');
+    await page.keyboard.press('Meta+Shift+m');
+    const input = page.locator('.source-input');
+    await page.waitForFunction(() => document.querySelector('.source-input').value.startsWith('# '));
+    await page.keyboard.press('Meta+a');
+    const selection = await input.evaluate(el => ({
+      selected: el.value.slice(el.selectionStart, el.selectionEnd),
+      background: getComputedStyle(el, '::selection').backgroundColor,
+    }));
+    assert.equal(selection.selected, await input.inputValue());
+    assert.notEqual(selection.background, 'rgba(0, 0, 0, 0)', 'the whole-source selection is visible');
+    assert.equal(await page.locator('.source-mode').textContent(), 'NORMAL');
+    await page.keyboard.press('l');
+    assert.equal(await page.locator('.source-mark').textContent(), ' ', 'vim resumes drawing its cursor');
+    await page.close();
+  },
   async markdownSourceViewEditsWithVimKeys() {
     const page = await open('dark');
     await page.keyboard.press('Meta+Shift+m');
