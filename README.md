@@ -665,6 +665,14 @@ Esc hides the suggestions without clearing your input. The file-import path and
 | `/quit` | quit |
 | `<skill-name>` | arm a skill for the next message |
 
+In the Fleet launcher, select `agy` in a Git project with **worktree** enabled and press
+**Ctrl+P** to skip tool approval prompts for that launch only. The form warns
+when approvals are off. Dugix passes `--dangerously-skip-permissions` and
+requests Antigravity’s terminal sandbox with `--sandbox`, but a Git
+worktree is not a security sandbox; Antigravity can approve requests without
+asking. Only you can steer a launch in this mode. Normal Fleet launches are
+unchanged.
+
 ## Keybindings
 
 | Keys | Action |

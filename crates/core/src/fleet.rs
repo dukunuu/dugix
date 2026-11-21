@@ -108,9 +108,9 @@ impl Kind {
     }
 
     /// The interactive CLI on `model` (its default without one), opened on `prompt`.
-    fn argv(self, prompt: &str, model: Option<&str>) -> Vec<String> {
+    fn argv(self, prompt: &str, model: Option<&str>, skip_approvals: bool) -> Vec<String> {
         let mut argv = vec![self.name().to_string()];
-        if self == Self::Agy {
+        if self == Self::Agy && !skip_approvals {
             // Antigravity can default to auto even in the user's checkout.
             // Use review unless the worktree-only --mode flag overrides it.
             argv.extend([
@@ -150,15 +150,33 @@ pub struct Launch {
     /// Flags that let it work without asking, added after the program only
     /// when it gets its own worktree; in the user's tree it keeps asking.
     pub auto: Vec<String>,
-    /// A terminal the user opened by hand (a shell, any command): the model
-    /// may read it but never type into it, since that would run commands
-    /// without the user approving them.
+    /// Reject the launch rather than falling back to the current directory.
+    pub require_worktree: bool,
+    /// A user-only terminal (a shell or an agent with permission prompts off).
+    /// The model may read it but never type into it.
     pub manual: bool,
 }
 
 impl Launch {
     #[must_use]
     pub fn agent(kind: Kind, prompt: &str, model: Option<&str>, cwd: PathBuf) -> Self {
+        Self::agent_launch(kind, prompt, model, cwd, false)
+    }
+
+    /// Launch Antigravity without tool approval prompts, only in a new worktree.
+    /// Only a local user can start or steer this agent; request terminal sandboxing.
+    #[must_use]
+    pub fn agy_without_permission_prompts(prompt: &str, model: Option<&str>, cwd: PathBuf) -> Self {
+        Self::agent_launch(Kind::Agy, prompt, model, cwd, true)
+    }
+
+    fn agent_launch(
+        kind: Kind,
+        prompt: &str,
+        model: Option<&str>,
+        cwd: PathBuf,
+        skip_approvals: bool,
+    ) -> Self {
         Self {
             label: kind.name().into(),
             title: match prompt.lines().next().unwrap_or_default().trim() {
@@ -166,15 +184,19 @@ impl Launch {
                 title => title.to_string(),
             },
             role: None,
-            argv: kind.argv(prompt, model),
+            argv: kind.argv(prompt, model, skip_approvals),
             cwd,
             isolate: true,
-            auto: kind
-                .auto_flags()
-                .iter()
-                .map(|flag| (*flag).to_string())
-                .collect(),
-            manual: false,
+            auto: if skip_approvals {
+                &["--dangerously-skip-permissions", "--sandbox"]
+            } else {
+                kind.auto_flags()
+            }
+            .iter()
+            .map(|flag| (*flag).to_string())
+            .collect(),
+            require_worktree: skip_approvals,
+            manual: skip_approvals,
         }
     }
 
@@ -206,6 +228,7 @@ impl Launch {
             cwd,
             isolate: true,
             auto: Vec::new(),
+            require_worktree: false,
             manual: true,
         }
     }
@@ -522,6 +545,7 @@ impl Fleet {
         } else {
             (None, launch.cwd.clone())
         };
+        let (program, command) = command(&launch, &cwd, worktree.as_ref())?;
         let (rows, cols) = START_SIZE;
         let pty = native_pty_system().openpty(PtySize {
             rows,
@@ -529,7 +553,6 @@ impl Fleet {
             pixel_width: 0,
             pixel_height: 0,
         })?;
-        let (program, command) = command(&launch, &cwd, worktree.as_ref())?;
         let mut child = match pty.slave.spawn_command(command) {
             Ok(child) => child,
             Err(error) => {
@@ -1103,6 +1126,10 @@ fn command<'a>(
     cwd: &std::path::Path,
     worktree: Option<&Worktree>,
 ) -> Result<(&'a String, CommandBuilder)> {
+    anyhow::ensure!(
+        !launch.require_worktree || worktree.is_some(),
+        "starting agy without permission prompts requires a git worktree"
+    );
     let (program, args) = launch.argv.split_first().context("empty agent command")?;
     let mut command = CommandBuilder::new(program);
     if worktree.is_some() {
@@ -1134,6 +1161,7 @@ fn cells(count: u16) -> std::num::NonZeroU16 {
 fn describe(agent: &AgentInfo, screen: &str) -> String {
     let note = match agent.state {
         State::Blocked => " · waiting on the user's permission; they answer it in /fleet",
+        State::Idle if agent.manual => " · its turn ended; only the user can type into it",
         State::Idle => " · its turn ended; send a follow-up or stop it",
         State::Working | State::Exited(_) => "",
     };

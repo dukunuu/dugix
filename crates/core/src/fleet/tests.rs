@@ -12,6 +12,7 @@ fn script(body: &str) -> Launch {
         cwd: std::env::temp_dir(),
         isolate: false,
         auto: Vec::new(),
+        require_worktree: false,
         manual: false,
     }
 }
@@ -35,12 +36,15 @@ async fn state_is(fleet: &Fleet, id: u64, state: State) {
 
 #[test]
 fn each_kind_opens_its_cli_on_the_prompt() {
-    assert_eq!(Kind::Claude.argv("fix it", None), ["claude", "fix it"]);
     assert_eq!(
-        Kind::OpenCode.argv("fix it", None),
+        Kind::Claude.argv("fix it", None, false),
+        ["claude", "fix it"]
+    );
+    assert_eq!(
+        Kind::OpenCode.argv("fix it", None, false),
         ["opencode", "--prompt", "fix it"]
     );
-    assert_eq!(Kind::Pi.argv("", None), ["pi"]);
+    assert_eq!(Kind::Pi.argv("", None, false), ["pi"]);
     for (kind, name) in Kind::ALL.into_iter().zip(Kind::NAMES) {
         assert_eq!(kind.name(), *name);
         assert_eq!(Kind::parse(name), Some(kind));
@@ -513,6 +517,29 @@ fn agy_launches_interactively_and_only_enables_auto_on_its_worktree() {
     );
     let blank = Launch::agent(kind, "", None, repo.0.clone());
     assert_eq!(blank.argv, ["agy", "--settings", review_settings]);
+}
+
+#[test]
+fn agy_can_skip_approvals_only_in_a_user_owned_worktree() {
+    let repo = Repo::new();
+    let launch =
+        Launch::agy_without_permission_prompts("fix it", Some("test-model"), repo.0.clone());
+    let (tree, cwd) = Worktree::create(&repo.0, "agy-no-approvals").unwrap();
+    let (_, child) = command(&launch, &cwd, Some(&tree)).unwrap();
+    assert_eq!(
+        child.get_argv(),
+        &[
+            "agy",
+            "--dangerously-skip-permissions",
+            "--sandbox",
+            "--model",
+            "test-model",
+            "--prompt-interactive",
+            "fix it",
+        ]
+    );
+    assert!(launch.manual, "the model cannot steer this launch");
+    assert!(command(&launch, &repo.0, None).is_err());
 }
 
 #[tokio::test]

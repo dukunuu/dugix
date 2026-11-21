@@ -86,6 +86,7 @@ async fn blocked_merge_shows_actionable_error_until_dismissed() {
                 cwd: repo.clone(),
                 isolate: true,
                 auto: Vec::new(),
+                require_worktree: false,
             },
         )
         .unwrap();

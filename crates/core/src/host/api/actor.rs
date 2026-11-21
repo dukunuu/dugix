@@ -372,7 +372,14 @@ fn handle_actor_request(
             );
         }
         HostRequest::Command { command, reply } => {
-            let result = app.execute(command).map_err(|error| error.to_string());
+            let result = match &command {
+                AppCommand::Fleet {
+                    action: crate::app::FleetAction::Send { id, .. },
+                } if app.fleet.info(*id).is_some_and(|agent| agent.manual) => {
+                    Err("only the local user can steer this Fleet terminal".into())
+                }
+                _ => app.execute(command).map_err(|error| error.to_string()),
+            };
             let _ = reply.send(result);
         }
         HostRequest::ToolDefs { reply } => {

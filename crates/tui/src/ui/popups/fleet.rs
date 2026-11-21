@@ -119,6 +119,8 @@ pub struct Launcher {
     pub field: Field,
     /// Its own git worktree and branch, where there is a repository.
     pub isolate: bool,
+    /// Antigravity tool approval prompts are off for this launch only.
+    skip_approvals: bool,
     /// Why the last start failed.
     pub error: Option<String>,
 }
@@ -132,6 +134,7 @@ impl Default for Launcher {
             model: String::new(),
             field: Field::Job,
             isolate: true,
+            skip_approvals: false,
             error: None,
         }
     }
@@ -144,6 +147,10 @@ impl Launcher {
     /// Whether the shell tab is picked rather than an agent CLI.
     const fn is_shell(&self) -> bool {
         self.kind >= Kind::ALL.len()
+    }
+
+    fn can_skip_approvals(&self) -> bool {
+        self.isolate && Kind::ALL.get(self.kind) == Some(&Kind::Agy)
     }
 
     /// Move typing to the next field, skipping the model a shell has none of.
@@ -446,13 +453,15 @@ fn merge(app: &mut AppView, id: u64) -> bool {
 
 fn render_launcher(f: &mut Frame, app: &AppView, launcher: &Launcher) {
     let area = board_area(f, app);
-    let hints = [
+    let mut hints = vec![
         hint(keys::SIDE, "agent"),
         hint(keys::MOVE, "field"),
         hint(ctrl('t'), "worktree"),
-        hint(keys::ENTER, "start"),
-        hint(keys::ESC, "cancel"),
     ];
+    if launcher.can_skip_approvals() {
+        hints.push(hint(ctrl('p'), "approvals"));
+    }
+    hints.extend([hint(keys::ENTER, "start"), hint(keys::ESC, "cancel")]);
     let inner = chrome::render_popup(
         f,
         area,
@@ -513,6 +522,8 @@ fn render_launcher(f: &mut Frame, app: &AppView, launcher: &Launcher) {
         format!(
             "Opens your shell{project} in its own terminal, {place}, and runs the command there; it stays a shell when the command ends. Only you type into it — the model can read it but not run anything in it."
         )
+    } else if launcher.skip_approvals {
+        "Approvals off for this launch. agy can act without asking. A worktree is not a security sandbox. Only you can steer it.".to_string()
     } else {
         let place = if launcher.isolate {
             "on its own branch and worktree when this is a git repository, using its CLI's auto mode for routine work; its edits stay apart from yours until you review them with d and merge with m"
@@ -526,6 +537,7 @@ fn render_launcher(f: &mut Frame, app: &AppView, launcher: &Launcher) {
     };
     let (text, color) = match &launcher.error {
         Some(error) => (error.clone(), app.theme.error),
+        None if launcher.skip_approvals => (text, app.theme.warning),
         None => (text, app.theme.fg_dim),
     };
     f.render_widget(
@@ -1257,6 +1269,8 @@ fn launcher_key(app: &mut AppView, key: KeyEvent) {
         KeyCode::Left | KeyCode::BackTab | KeyCode::Right | KeyCode::Tab => {
             let back = matches!(key.code, KeyCode::Left | KeyCode::BackTab);
             launcher.kind = (launcher.kind + if back { kinds - 1 } else { 1 }) % kinds;
+            launcher.skip_approvals = false;
+            launcher.error = None;
             if launcher.is_shell() && launcher.field == Field::Model {
                 launcher.field = Field::Job;
             }
@@ -1272,6 +1286,14 @@ fn launcher_key(app: &mut AppView, key: KeyEvent) {
         KeyCode::Down => launcher.step_field(true),
         KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             launcher.isolate = !launcher.isolate;
+            launcher.skip_approvals = false;
+            launcher.error = None;
+        }
+        KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            if launcher.can_skip_approvals() {
+                launcher.skip_approvals = !launcher.skip_approvals;
+                launcher.error = None;
+            }
         }
         KeyCode::Enter => {
             let text = |value: &str| {
@@ -1295,6 +1317,7 @@ fn launcher_key(app: &mut AppView, key: KeyEvent) {
                     prompt: launcher.job.trim().to_string(),
                     model: text(&launcher.model),
                     isolate: launcher.isolate,
+                    skip_approvals: launcher.skip_approvals,
                     role: text(&launcher.role),
                     cwd,
                 }
@@ -1303,6 +1326,7 @@ fn launcher_key(app: &mut AppView, key: KeyEvent) {
                 Ok(()) => attach_newest(app),
                 Err(error) => {
                     if let Some(launcher) = app.fleet_view.launcher.as_mut() {
+                        launcher.skip_approvals = false;
                         launcher.error = Some(format!("{error:#}"));
                     }
                 }
@@ -1372,6 +1396,7 @@ mod tests {
             cwd: std::env::temp_dir(),
             isolate: false,
             auto: Vec::new(),
+            require_worktree: false,
             manual: false,
         }
     }
@@ -1424,6 +1449,30 @@ mod tests {
         );
         assert_eq!(encode_key(key(KeyCode::F(5)), false), b"\x1b[15~");
         assert_eq!(encode_key(key(KeyCode::BackTab), false), b"\x1b[Z");
+    }
+
+    #[test]
+    fn the_agy_launcher_requires_opt_in_for_each_worktree_launch() {
+        let mut app = crate::ui::popups::tests::test_app();
+        open(&mut app, Section::Fleet);
+        let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        assert!(!screen(&app, 110, 30).contains("approvals"));
+        while Kind::ALL[app.fleet_view.launcher.as_ref().unwrap().kind] != Kind::Agy {
+            handle_key(&mut app, key(KeyCode::Right)).unwrap();
+        }
+        assert!(screen(&app, 110, 30).contains("approvals"));
+        assert!(!screen(&app, 110, 30).contains("Approvals off"));
+        handle_key(&mut app, ctrl('p')).unwrap();
+        assert!(screen(&app, 110, 30).contains("Approvals off for this launch"));
+        handle_key(&mut app, ctrl('t')).unwrap();
+        handle_key(&mut app, ctrl('p')).unwrap();
+        assert!(!screen(&app, 110, 30).contains("approvals"));
+        handle_key(&mut app, ctrl('t')).unwrap();
+        assert!(!screen(&app, 110, 30).contains("Approvals off"));
+        handle_key(&mut app, ctrl('p')).unwrap();
+        handle_key(&mut app, key(KeyCode::Right)).unwrap();
+        handle_key(&mut app, key(KeyCode::Left)).unwrap();
+        assert!(!screen(&app, 110, 30).contains("Approvals off"));
     }
 
     #[tokio::test]

@@ -25,6 +25,9 @@ pub enum FleetAction {
         model: Option<String>,
         /// Its own git worktree and branch, where there is a repository.
         isolate: bool,
+        /// Local launcher opt-in only; never accepted from a host command.
+        #[serde(skip)]
+        skip_approvals: bool,
         /// Its part in the team, shown beside it.
         role: Option<String>,
         /// The project to start it in; `None` is the current one.
@@ -75,6 +78,7 @@ impl App {
                 prompt,
                 model,
                 isolate,
+                skip_approvals,
                 role,
                 cwd,
             } => {
@@ -85,7 +89,15 @@ impl App {
                     .map(|session| session.id.clone())
                     .unwrap_or_default();
                 let place = crate::usershell::display_dir(&cwd);
-                let mut launch = Launch::agent(kind, &prompt, model.as_deref(), cwd);
+                let mut launch = if skip_approvals {
+                    anyhow::ensure!(
+                        kind == Kind::Agy && isolate,
+                        "only agy in a worktree supports skipping permission prompts"
+                    );
+                    Launch::agy_without_permission_prompts(&prompt, model.as_deref(), cwd)
+                } else {
+                    Launch::agent(kind, &prompt, model.as_deref(), cwd)
+                };
                 launch.isolate = isolate;
                 launch.role = role;
                 let id = self.fleet.spawn(&session, launch)?;
@@ -93,8 +105,13 @@ impl App {
                     Some(branch) => format!("on branch {branch}"),
                     None => format!("in {place}"),
                 };
+                let approval_note = if skip_approvals {
+                    " · approvals off"
+                } else {
+                    ""
+                };
                 self.push_status(format!(
-                    "{} {id} started {home} — Ctrl+] returns to the board",
+                    "{} {id} started {home}{approval_note} — Ctrl+] returns to the board",
                     kind.name()
                 ));
             }
@@ -214,6 +231,7 @@ pub(super) fn parse(arg: &str) -> Result<FleetAction, String> {
                 prompt: rest.to_string(),
                 model: None,
                 isolate: true,
+                skip_approvals: false,
                 role: None,
                 cwd: None,
             })
@@ -235,6 +253,7 @@ mod tests {
                 prompt: "fix the  flaky test".into(),
                 model: None,
                 isolate: true,
+                skip_approvals: false,
                 role: None,
                 cwd: None,
             })
@@ -246,6 +265,7 @@ mod tests {
                 prompt: String::new(),
                 model: None,
                 isolate: true,
+                skip_approvals: false,
                 role: None,
                 cwd: None,
             })
@@ -286,6 +306,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn remote_commands_cannot_enable_skipping_agy_approvals() {
+        let action = serde_json::from_value::<FleetAction>(serde_json::json!({
+            "Start": {"kind": "agy", "prompt": "", "isolate": true, "skip_approvals": true}
+        }))
+        .unwrap();
+        assert_eq!(action, parse("agy").unwrap());
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_blocked_agent_tells_the_user_and_a_follow_up_reaches_it() {
@@ -307,6 +336,7 @@ mod tests {
                     cwd: std::env::temp_dir(),
                     isolate: false,
                     auto: Vec::new(),
+                    require_worktree: false,
                     manual: false,
                 },
             )

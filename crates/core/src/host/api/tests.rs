@@ -346,6 +346,35 @@ async fn host_http_auth_models_command_and_snapshot_are_hermetic() {
     server.shutdown().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn host_cannot_steer_a_user_only_fleet_terminal() {
+    let app = test_app();
+    let mut launch =
+        crate::fleet::Launch::agent(crate::fleet::Kind::Agy, "", None, std::env::temp_dir());
+    launch.argv = vec!["/bin/sh".into(), "-c".into(), "read line".into()];
+    launch.isolate = false;
+    launch.manual = true;
+    let id = app.fleet.spawn("", launch).unwrap();
+    let mut server = HostServer::bind(app, HostConfig::new(0, "host-secret"))
+        .await
+        .unwrap();
+    let command = serde_json::to_vec(&AppCommand::Fleet {
+        action: crate::app::FleetAction::Send {
+            id,
+            text: "echo hello".into(),
+        },
+    })
+    .unwrap();
+    let response = raw_request(
+        server.local_addr(),
+        request("POST", "/v1/command", Some("host-secret"), &command),
+    )
+    .await;
+    assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 400"));
+    assert!(String::from_utf8_lossy(response_body(&response)).contains("only the local user"));
+    server.shutdown().await;
+}
 #[tokio::test]
 async fn generated_apps_are_sandboxed_from_host_browser_storage() {
     let upstream = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
