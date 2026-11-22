@@ -135,7 +135,11 @@ struct HostState {
 
 impl HostServer {
     /// Bind a loopback host listener and start the app actor.
-    pub async fn bind(app: App, config: HostConfig) -> Result<Self> {
+    pub async fn bind(mut app: App, config: HostConfig) -> Result<Self> {
+        // The bundled browser client runs `dugix-ui` panels, so host chats are
+        // taught the panel language (and get broken panels repaired) like the
+        // terminal's, without the terminal's other local-only permissions.
+        app.renders_panels = true;
         if config.token.trim().is_empty() {
             bail!("host token must not be empty");
         }
@@ -540,6 +544,14 @@ async fn handle_api_route(
             Err(error) => respond_error(stream, 404, &error).await,
         };
     }
+    if path == "/v1/console/connector/local" && !from_this_machine(stream, request) {
+        return respond_error(
+            stream,
+            403,
+            "local command connectors can only be added from a browser on the host machine",
+        )
+        .await;
+    }
     if (request.method == "GET" && matches!(path, "/v1/sync" | "/v1/sync/state"))
         || matches!(
             path,
@@ -551,9 +563,15 @@ async fn handle_api_route(
                 | "/v1/media"
                 | "/v1/media/action"
         )
-        || ["/v1/swarm", "/v1/skills", "/v1/watches", "/v1/research"]
-            .iter()
-            .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
+        || [
+            "/v1/swarm",
+            "/v1/skills",
+            "/v1/watches",
+            "/v1/research",
+            "/v1/console",
+        ]
+        .iter()
+        .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
     {
         if request.body.len() > MAX_API_BODY_BYTES
             && !(path == "/v1/media" && request.method == "PUT")
@@ -804,6 +822,23 @@ async fn handle_api_route(
         ("GET", "/") => respond_text(stream, 200, "dugix host\n").await,
         _ => respond_text(stream, 404, "not found").await,
     }
+}
+
+/// A direct loopback connection with no proxy headers: a browser on the host
+/// machine itself, not a tunnel or reverse proxy forwarding someone else.
+fn from_this_machine(stream: &TcpStream, request: &Request) -> bool {
+    stream
+        .peer_addr()
+        .is_ok_and(|address| address.ip().is_loopback())
+        && ![
+            "forwarded",
+            "x-forwarded-for",
+            "x-real-ip",
+            "cf-connecting-ip",
+            "cf-ray",
+        ]
+        .iter()
+        .any(|header| request.headers.contains_key(*header))
 }
 
 async fn handle_sync_blob(

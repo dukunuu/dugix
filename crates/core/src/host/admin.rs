@@ -123,6 +123,11 @@ pub(super) fn dispatch(
             settings["show_reasoning"] = json!(app.settings.show_reasoning);
             settings["hide_hints"] = json!(app.settings.hide_hints);
             settings["usage_range"] = json!(app.usage_range.key());
+            settings["reply_style"] = json!(app.settings.reply_style);
+            settings["cache_lifetime"] = json!(app.settings.cache_lifetime);
+            let on = |value: bool| if value { "on" } else { "off" };
+            settings["cache_long_openai"] = json!(on(app.settings.cache_long_openai));
+            settings["remote_images"] = json!(on(app.settings.remote_images));
             Ok(settings)
         }
         ("PUT", "/v1/settings") => {

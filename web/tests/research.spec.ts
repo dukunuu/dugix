@@ -36,7 +36,7 @@ test("research activity starts a project and exposes the steering controls", asy
   // See research-flow.spec.ts: `isVisible()` does not wait, so it races the
   // first render and leaves the mobile drawer shut.
   if (isMobile) await page.getByRole("button", { name: "Open sidebar" }).click();
-  await nav.getByRole("button", { name: "Research activity", exact: true }).click();
+  await nav.getByRole("button", { name: "Research", exact: true }).click();
   await page.getByLabel("Start research").fill("browser reconnects");
   await page.getByRole("button", { name: "Start", exact: true }).click();
   expect(started).toBe(true);

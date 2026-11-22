@@ -414,7 +414,7 @@ impl App {
             + self.environment_section().chars().count()
             + self.now_section().chars().count();
         // The agent prompt is a mode note in the conversation, counted there.
-        if self.interactive_ui {
+        if self.panels_shown() {
             instructions_chars += Self::rendering_section().chars().count()
                 + crate::interactive::instructions().chars().count()
                 + self.layout_guidance().map_or(0, |s| s.chars().count());

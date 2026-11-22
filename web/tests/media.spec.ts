@@ -17,7 +17,7 @@ test("media workspace uses authenticated blobs and media tools", async ({ page, 
   await page.getByLabel("Host token").fill("test-token");
   await page.getByRole("button", { name: "Connect", exact: false }).click();
   if (isMobile) await page.getByRole("button", { name: "Open sidebar" }).click();
-  await page.getByRole("navigation", { name: "Workspace" }).getByRole("button", { name: "Images/scripts" }).click();
+  await page.getByRole("navigation", { name: "Workspace" }).getByRole("button", { name: "Tools" }).click();
   await page.getByRole("tab", { name: "Images" }).click();
   await page.getByRole("button", { name: "Preview" }).click();
   await expect(page.getByRole("img", { name: "photo.png" })).toBeVisible();

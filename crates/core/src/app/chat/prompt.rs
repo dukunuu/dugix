@@ -11,7 +11,7 @@ impl App {
         if !base.is_empty() {
             parts.push(base);
         }
-        if self.interactive_ui {
+        if self.panels_shown() {
             parts.push(Self::rendering_section());
             parts.push(crate::interactive::instructions());
             if let Some(layouts) = self.layout_guidance() {

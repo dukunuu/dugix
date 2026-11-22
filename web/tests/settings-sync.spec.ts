@@ -28,7 +28,7 @@ async function connect(page: Page) {
   await page.goto("/");
   await page.getByLabel("Host token").fill("host-token");
   await page.getByRole("button", { name: "Connect", exact: false }).click();
-  await expect(page.getByRole("heading", { name: "Dugix Chat" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Test chat" })).toBeVisible();
 }
 
 async function openWorkspacePage(page: Page, name: string, isMobile: boolean) {
@@ -139,12 +139,12 @@ test("sync performs the peer handshake, transfers files, and refreshes state", a
   });
 
   await connect(page);
-  await openWorkspacePage(page, "Sync", isMobile);
+  await openWorkspacePage(page, "Settings", isMobile);
   await expect(page.getByRole("heading", { name: "Sync and devices", exact: true })).toBeVisible();
   await page.getByLabel("Peer host URL").fill("http://127.0.0.1:5173/peer");
   await page.getByLabel("Peer bearer token").fill("peer-token");
   await page.getByRole("button", { name: "Sync now" }).click();
-  await expect(page.getByRole("status")).toContainText("Sync complete.");
+  await expect(page.locator(".sync-page").getByRole("status")).toContainText("Sync complete.");
   expect(localPosts).toHaveLength(1);
   expect(peerPosts).toHaveLength(2);
   expect(transferred).toEqual(["peer:notes.txt", "local:peer.txt"]);

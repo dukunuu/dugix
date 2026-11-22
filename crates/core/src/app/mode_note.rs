@@ -74,7 +74,7 @@ impl App {
             "[The user switched this conversation to agent mode. These instructions apply until the mode changes again.]\n\n{}\n{line}",
             prompts::render(prompts::AGENT, &[])
         );
-        if self.interactive_ui && self.settings.reply_style == "interactive" {
+        if self.panels_shown() && self.settings.reply_style == "interactive" {
             text.push_str(
                 "\n- While working in the workspace, answer in plain text; interactive layouts are for chat answers.",
             );

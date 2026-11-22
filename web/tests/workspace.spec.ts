@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 
-test("same-origin pairing, workspace navigation, files and streamed answer", async ({ page, isMobile }) => {
+test("same-origin pairing, tools screen, space folders and streamed answer", async ({ page, isMobile }) => {
   let space = "default";
-  let uploaded = false;
+  const uploaded = new Set<string>();
   let appSource = "<h1>Demo</h1>";
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -23,9 +23,11 @@ test("same-origin pairing, workspace navigation, files and streamed answer", asy
       await route.fulfill({ json: { active_session_id: space === "default" ? "chat" : null, active_space_id: space, active_space_name: space, sessions: space === "default" ? [{ id: "chat", title: "Test chat", model: "test", kind: "chat" }] : [], models: [], settings: {}, tasks: [{ id: 1, session_id: "chat", session_title: "Test chat", status: "streaming" }] } });
     } else if (path === "/v1/spaces") {
       await route.fulfill({ json: { spaces: [{ id: "default", name: "default" }, { id: "other", name: "other" }] } });
-    } else if (path === "/v1/files") {
-      if (route.request().method() === "PUT") { uploaded = true; await route.fulfill({ json: { ok: true } }); }
-      else await route.fulfill({ json: { files: uploaded && url.searchParams.get("space_id") === "default" ? [{ id: "file", name: "notes.txt", size: 5, status: "ok" }] : [] } });
+    } else if (path === "/v1/media") {
+      const spaceId = url.searchParams.get("space_id") ?? "";
+      if (route.request().method() === "PUT") { uploaded.add(spaceId); await route.fulfill({ json: { ok: true } }); return; }
+      const files = uploaded.has(spaceId) ? [{ name: "notes.txt", size: 5, modified: "now", mime: "text/plain", kind: "file" }] : [];
+      await route.fulfill({ json: { space_id: spaceId, files, images: [], videos: [], scripts: [] } });
     } else if (path === "/v1/command") {
       const body = route.request().postDataJSON();
       if (body.SwitchSpace) space = body.SwitchSpace.name;
@@ -40,8 +42,10 @@ test("same-origin pairing, workspace navigation, files and streamed answer", asy
   await page.getByLabel("Host token").fill("test-token");
   await page.getByRole("button", { name: "Connect", exact: false }).click();
   await expect(page.getByText("Hello from SSE", { exact: true })).toBeVisible();
+
   if (isMobile) await page.getByRole("button", { name: "Open sidebar" }).click();
-  await page.getByRole("navigation", { name: "Workspace", exact: true }).getByRole("button", { name: "Apps", exact: true }).click();
+  await page.getByRole("navigation", { name: "Workspace", exact: true }).getByRole("button", { name: "Tools", exact: true }).click();
+  await page.getByRole("tab", { name: "Apps", exact: true }).click();
   await page.getByRole("button", { name: "demo", exact: true }).click();
   await expect(page.getByRole("link", { name: "Launch app" })).toHaveAttribute("href", "http://127.0.0.1:5173/apps/demo-id/");
   await page.getByRole("button", { name: "Preview app", exact: true }).click();
@@ -52,15 +56,24 @@ test("same-origin pairing, workspace navigation, files and streamed answer", asy
   await page.getByRole("button", { name: "Save file", exact: true }).click();
   await expect(page.getByRole("button", { name: "Save file", exact: true })).toBeDisabled();
   expect(appSource).toBe("<h1>Updated</h1>");
-  if (isMobile) await page.getByRole("button", { name: "Open sidebar" }).click();
-  await page.getByRole("navigation", { name: "Workspace", exact: true }).getByRole("button", { name: "Files", exact: true }).click();
+
+  await page.getByRole("tab", { name: "Files", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Files", exact: true, level: 1 })).toBeVisible();
   await page.getByLabel("Upload file").setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("hello") });
   await expect(page.getByText("notes.txt", { exact: true })).toBeVisible();
+
+  // Spaces are folders in the sidebar; each opens its own screen.
   if (isMobile) await page.getByRole("button", { name: "Open sidebar" }).click();
-  await page.getByLabel("Space", { exact: true }).selectOption("other");
-  if (isMobile) await page.getByRole("button", { name: "Close sidebar", exact: true }).click();
-  await expect(page.getByText("No files in this space yet.")).toBeVisible();
+  const tree = page.getByRole("navigation", { name: "Spaces and conversations" });
+  await expect(tree.getByRole("button", { name: "Test chat" })).toBeVisible();
+  await tree.getByRole("button", { name: "Collapse default" }).click();
+  await expect(tree.getByRole("button", { name: "Test chat" })).toHaveCount(0);
+  await tree.getByRole("button", { name: "other", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "other", level: 1 })).toBeVisible();
+  await page.getByRole("button", { name: "Switch to this space" }).click();
+  await expect(page.getByText("Active", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /^Files/ }).click();
+  await expect(page.getByText("No files yet.")).toBeVisible();
   await expect(page.getByText("notes.txt", { exact: true })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   expect(errors).toEqual([]);

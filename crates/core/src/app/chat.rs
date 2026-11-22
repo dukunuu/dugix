@@ -965,7 +965,7 @@ impl App {
         } else {
             uuid::Uuid::new_v4().to_string()
         };
-        let repair = (viewing && self.interactive_ui).then(|| UiRepairTarget {
+        let repair = (viewing && self.panels_shown()).then(|| UiRepairTarget {
             session_id: task.session_id.clone(),
             message_id,
             original: buf.clone(),

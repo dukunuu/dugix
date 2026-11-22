@@ -1,32 +1,31 @@
-import { AppsPage } from "./Apps";
-import { ResearchPage } from "./Research";
-import { MediaPage } from "./Media";
-import { ManagementPage } from "./Management";
-import { SettingsPage } from "./Settings";
-import { SyncPage } from "./Sync";
-import { ConversationTools } from "./ConversationTools";
-import { SessionsPage } from "./Sessions";
-import { DisplayPanel, sanitizeDisplayParts } from "./DisplayPanel";
-import { MarkdownContent, MediaContext } from "./MarkdownContent";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, useContext } from "solid-js";
-import { FilesPage, SpacePicker, workspacePages, type WorkspacePage } from "./Workspace";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { AgentsPage } from "./AgentsPage";
 import { DugixApi } from "./api";
+import { AutomationPage } from "./AutomationPage";
+import { ChatScreen, ConversationMenu } from "./Chat";
+import { webCommands } from "./Composer";
 import { knownDevices, rememberDevice } from "./devices";
 import type { KnownDevice } from "./devices";
-import { markdown } from "./markdown";
-import { createDugixStore } from "./state";
-import type { DisplayPart, Gate, Message, StreamDraft } from "./types";
+import { MediaContext } from "./MarkdownContent";
+import { ResearchPage } from "./Research";
+import { createRouter, type Router, type Screen } from "./router";
+import { SettingsPage } from "./Settings";
+import { Sidebar, screens } from "./Sidebar";
+import { SpacePage } from "./SpacePage";
+import { createDugixStore, type DugixStore } from "./state";
+import { ToolsPage } from "./ToolsPage";
+import { Icon, type IconName } from "./ui";
+import { pinLatestPanel } from "./LivePanel";
+import { loadPins, savePin, type HarpoonPin } from "./harpoon";
 
 const configuredUrl = import.meta.env.VITE_DUGIX_URL as string | undefined;
 const configuredToken = import.meta.env.VITE_DUGIX_TOKEN as string | undefined;
 
-function savedUrl() {
-  return configuredUrl ?? sessionStorage.getItem("dugix.url") ?? window.location.origin;
-}
+function savedUrl() { return configuredUrl ?? sessionStorage.getItem("dugix.url") ?? window.location.origin; }
+function savedToken() { return configuredToken ?? sessionStorage.getItem("dugix.token") ?? ""; }
 
-function savedToken() {
-  return configuredToken ?? sessionStorage.getItem("dugix.token") ?? "";
-}
+const THEME_KEY = "dugix.theme";
+function loadTheme() { try { return localStorage.getItem(THEME_KEY) ?? "system"; } catch { return "system"; } }
 
 export function App() {
   const [url, setUrl] = createSignal(savedUrl());
@@ -37,48 +36,37 @@ export function App() {
   const [discovered, setDiscovered] = createSignal(false);
   const [rememberAccess, setRememberAccess] = createSignal(false);
   const [known, setKnown] = createSignal<KnownDevice[]>(knownDevices());
-  const [composer, setComposer] = createSignal("");
-  const [sidebar, setSidebar] = createSignal(false);
-  const [showDetails, setShowDetails] = createSignal(false);
-  const [sessionFilter, setSessionFilter] = createSignal("");
-  const [store, setStore] = createSignal<ReturnType<typeof createDugixStore>>();
+  const [store, setStore] = createSignal<DugixStore>();
+  const [theme, setThemeSignal] = createSignal(loadTheme());
+  function setTheme(value: string) {
+    const next = ["light", "dark", "system"].includes(value) ? value : "system";
+    setThemeSignal(next);
+    try { localStorage.setItem(THEME_KEY, next); } catch { /* per-browser preference */ }
+  }
+  createEffect(() => { if (theme() === "system") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = theme(); });
 
   async function connect(candidateUrl = url(), candidateToken = token(), remember = rememberAccess()) {
     const hostUrl = candidateUrl.trim();
     const hostToken = candidateToken.trim();
     if (!hostUrl || !hostToken) return false;
-    setConnecting(true);
-    setConnectError("");
+    setConnecting(true); setConnectError("");
     try {
       const api = new DugixApi(hostUrl, hostToken);
       const [discovery] = await Promise.all([api.discovery(), api.snapshot()]);
       sessionStorage.setItem("dugix.url", hostUrl);
       sessionStorage.setItem("dugix.token", hostToken);
-      if (remember) {
-        setKnown(rememberDevice({ hostId: discovery.host_id, name: discovery.product, url: hostUrl, token: hostToken, version: discovery.version, lastSeen: new Date().toISOString() }));
-      } else {
-        setKnown(rememberDevice({ hostId: discovery.host_id, name: discovery.product, url: hostUrl, version: discovery.version, lastSeen: new Date().toISOString() }));
-      }
+      setKnown(rememberDevice({ hostId: discovery.host_id, name: discovery.product, url: hostUrl, token: remember ? hostToken : undefined, version: discovery.version, lastSeen: new Date().toISOString() }));
       const next = createDugixStore(api);
-      setStore(next);
-      next.start();
-      setConnected(true);
+      setStore(next); next.start(); setConnected(true);
       return true;
     } catch (error) {
       setConnectError(error instanceof Error ? error.message : String(error));
       return false;
-    } finally {
-      setConnecting(false);
-    }
+    } finally { setConnecting(false); }
   }
-
   async function reconnectKnownDevices(devices: KnownDevice[]) {
-    for (const device of devices) {
-      if (!device.token) continue;
-      if (await connect(device.url, device.token, true)) return;
-    }
+    for (const device of devices) { if (device.token && await connect(device.url, device.token, true)) return; }
   }
-
   onMount(() => {
     // Public discovery needs no token; the form already points at this origin.
     void new DugixApi(savedUrl(), "").discovery().then((host) => setDiscovered(host.product === "dugix")).catch(() => undefined);
@@ -88,311 +76,269 @@ export function App() {
   });
   onCleanup(() => store()?.stop());
 
-  return (
-    <Show when={connected() && store()} fallback={
-      <ConnectScreen discovered={discovered()} url={url()} token={token()} setUrl={setUrl} setToken={setToken} onConnect={() => void connect()} connecting={connecting()} error={connectError()} remember={rememberAccess()} setRemember={setRememberAccess} devices={known()} onReconnect={(device) => { setUrl(device.url); if (device.token) setToken(device.token); void connect(device.url, device.token ?? "", Boolean(device.token)); }} />
-    }>
-      {(activeStore) => <ChatShell store={activeStore()} composer={composer()} setComposer={setComposer}
-        sidebar={sidebar()} setSidebar={setSidebar} showDetails={showDetails()} setShowDetails={setShowDetails}
-        sessionFilter={sessionFilter()} setSessionFilter={setSessionFilter} onDisconnect={() => {
-          activeStore().stop(); setConnected(false); setStore(undefined);
-        }} />}
-    </Show>
-  );
+  return <Show when={connected() && store()} fallback={
+    <ConnectScreen discovered={discovered()} url={url()} token={token()} setUrl={setUrl} setToken={setToken} onConnect={() => void connect()} connecting={connecting()} error={connectError()} remember={rememberAccess()} setRemember={setRememberAccess} devices={known()} onReconnect={(device) => { setUrl(device.url); if (device.token) setToken(device.token); void connect(device.url, device.token ?? "", Boolean(device.token)); }} />
+  }>{(active) => <Shell store={active()} theme={theme()} setTheme={setTheme} onDisconnect={() => { active().stop(); sessionStorage.removeItem("dugix.token"); setToken(""); setConnected(false); setStore(undefined); }} />}</Show>;
 }
 
 function ConnectScreen(props: { discovered: boolean; url: string; token: string; setUrl: (value: string) => void; setToken: (value: string) => void; onConnect: () => void; connecting: boolean; error: string; remember: boolean; setRemember: (value: boolean) => void; devices: KnownDevice[]; onReconnect: (device: KnownDevice) => void }) {
   return <main class="connect-screen">
     <section class="connect-card">
-      <div class="brand-mark">N</div>
+      <div class="brand-mark">D</div>
       <p class="eyebrow">LOCAL-FIRST INTELLIGENCE</p>
       <h1>Dugix Chat</h1>
-      <p class="muted">Connect to your local host. Your token stays in this browser session unless you choose to remember access.</p>
-      <Show when={props.devices.length > 0}><div class="known-devices"><p class="eyebrow">PREVIOUS HOSTS</p><For each={props.devices}>{(device) => <button class="known-device" onClick={() => props.onReconnect(device)}><span class="device-status">{device.token ? "●" : "○"}</span><span><strong>{device.name}</strong><small>{device.url}</small></span><span>↗</span></button>}</For></div></Show>
-      <Show when={props.discovered}><p class="muted">Dugix host discovered. Enter your token to connect.</p></Show>
-      <label>Host URL<input value={props.url} onInput={(event) => props.setUrl(event.currentTarget.value)} placeholder="http://127.0.0.1:8643" /></label>
-      <label>Host token<input type="password" value={props.token} onInput={(event) => props.setToken(event.currentTarget.value)} onKeyDown={(event) => event.key === "Enter" && props.onConnect()} placeholder="Bearer token" /></label>
-      <label class="remember-access"><input type="checkbox" checked={props.remember} onChange={(event) => props.setRemember(event.currentTarget.checked)} /> Remember access on this browser</label>
-      <Show when={props.error}><p class="connect-error">{props.error}</p></Show>
-      <button class="primary-button" onClick={props.onConnect} disabled={props.connecting}>{props.connecting ? "Connecting…" : "Connect"} <span>↗</span></button>
+      <p class="muted">Connect to your host. The token stays in this browser session unless you choose to remember access.</p>
+      <Show when={props.devices.length > 0}><div class="known-devices"><p class="eyebrow">PREVIOUS HOSTS</p><For each={props.devices}>{(device) => <button class="known-device" onClick={() => props.onReconnect(device)}><span class="device-status" classList={{ on: Boolean(device.token) }} /><span><strong>{device.name}</strong><small>{device.url}</small></span><Icon name="external" size={14} /></button>}</For></div></Show>
+      <Show when={props.discovered}><p class="discovered"><span class="device-status on" /> Dugix host found at this address.</p></Show>
+      <form onSubmit={(event) => { event.preventDefault(); props.onConnect(); }}>
+        <label>Host URL<input value={props.url} onInput={(event) => props.setUrl(event.currentTarget.value)} placeholder="http://127.0.0.1:8643" /></label>
+        <label>Host token<input type="password" value={props.token} onInput={(event) => props.setToken(event.currentTarget.value)} placeholder="Bearer token" /></label>
+        <label class="remember-access"><input type="checkbox" checked={props.remember} onChange={(event) => props.setRemember(event.currentTarget.checked)} /> Remember access on this browser</label>
+        <Show when={props.error}><p class="connect-error" role="alert">{props.error}</p></Show>
+        <button class="primary-button" type="submit" disabled={props.connecting}>{props.connecting ? "Connecting…" : "Connect"}</button>
+      </form>
       <p class="hint">Run <code>dugix host</code> to start the local daemon.</p>
     </section>
   </main>;
 }
 
-function ChatShell(props: {
-  store: ReturnType<typeof createDugixStore>;
-  composer: string;
-  setComposer: (value: string) => void;
-  sidebar: boolean;
-  setSidebar: (value: boolean) => void;
-  showDetails: boolean;
-  setShowDetails: (value: boolean) => void;
-  sessionFilter: string;
-  setSessionFilter: (value: string) => void;
-  onDisconnect: () => void;
-}) {
-  const [page, changePage] = createSignal<WorkspacePage>("Chat");
-  function setPage(next: WorkspacePage) {
-    if (next !== page() && !props.store.canNavigate()) return false;
-    changePage(next);
+interface Toast { id: number; text: string }
+
+function Shell(props: { store: DugixStore; theme: string; setTheme: (value: string) => void; onDisconnect: () => void }) {
+  const store = props.store;
+  const state = store.state;
+  const router = createRouter(() => store.canNavigate());
+  onCleanup(() => router.dispose());
+  const [composer, setComposer] = createSignal("");
+  const [sidebar, setSidebar] = createSignal(false);
+  const [palette, setPalette] = createSignal(false);
+  const [help, setHelp] = createSignal(false);
+  const [localPins, setLocalPins] = createSignal<(HarpoonPin | null)[]>(loadPins());
+  const [viewImage, setViewImage] = createSignal<{ src: string; name: string }>();
+  const spaceOf = (sessionId: string) => state.tree.find((space) => space.sessions?.some((session) => session.id === sessionId))?.id ?? state.recent.find((recent) => recent.id === sessionId)?.space_id;
+  /** Host pins when the host shares them with the terminal; this browser's otherwise. */
+  const pins = createMemo<(HarpoonPin | null)[]>(() => {
+    const shared = state.console?.harpoon;
+    if (!shared) return localPins();
+    return Array.from({ length: 9 }, (_, index) => { const id = shared[index]; const space = id ? spaceOf(id) : undefined; return id && space ? { spaceId: space, sessionId: id } : null; });
+  });
+  async function jumpPin(slot: number) {
+    const pin = pins()[slot - 1];
+    if (!pin) { toast(`Harpoon slot ${slot} is empty — pin a chat with /harpoon pin ${slot}.`); return; }
+    if (router.go("chat")) await store.openSession(pin.spaceId, pin.sessionId);
+  }
+  async function pinCurrent(slot: number) {
+    const session = state.activeSessionId; const space = state.snapshot?.active_space_id;
+    if (!session || !space) { toast("Nothing to pin yet — open a chat first."); return; }
+    if (state.console?.harpoon) {
+      try { await store.consoleRequest("harpoon", { slot, session_id: session }); }
+      catch (error) { toast(error instanceof Error ? error.message : String(error)); return; }
+    } else setLocalPins(savePin(slot, { spaceId: space, sessionId: session }));
+    toast(`Pinned to Harpoon slot ${slot}.`);
+  }
+  async function showImage(target: string) {
+    if (/^https:\/\//i.test(target)) { setViewImage({ src: target, name: target }); return; }
+    const space = state.snapshot?.active_space_id; if (!space) return;
+    const name = target.replace(/^.*[\\/]/, "");
+    try { const blob = await store.api.binary(`/v1/media/blob?${new URLSearchParams({ space_id: space, kind: "image", name })}`); setViewImage({ src: URL.createObjectURL(blob), name }); }
+    catch (error) { toast(error instanceof Error ? error.message : String(error)); }
+  }
+  const [toasts, setToasts] = createSignal<Toast[]>([]);
+  const route = () => router.route();
+  let toastId = 0;
+  function toast(text: string) {
+    const id = ++toastId;
+    setToasts((list) => [...list.slice(-3), { id, text }]);
+    window.setTimeout(() => setToasts((list) => list.filter((entry) => entry.id !== id)), 4200);
+  }
+  let seenStatus = state.statusRevision;
+  createEffect(() => { const revision = state.statusRevision; if (revision !== seenStatus) { seenStatus = revision; if (state.status) toast(state.status); } });
+  createEffect(() => { const update = state.composerUpdate; if (update) setComposer(update.text); });
+  createEffect(() => { if (state.loginRequested) router.go("settings", "providers"); });
+  const onKey = (event: KeyboardEvent) => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); setPalette((value) => !value); }
+    // Alt + 1–9 jumps to a harpoon slot, Alt + Shift + 1–9 pins the open chat there.
+    if (event.altKey && !event.metaKey && !event.ctrlKey && /^Digit[1-9]$/.test(event.code)) { event.preventDefault(); const slot = Number(event.code.slice(5)); if (event.shiftKey) void pinCurrent(slot); else void jumpPin(slot); }
+  };
+  onMount(() => window.addEventListener("keydown", onKey));
+  onCleanup(() => window.removeEventListener("keydown", onKey));
+
+  const activeSession = createMemo(() => state.snapshot?.sessions.find((session) => session.id === state.activeSessionId));
+  const lastReply = () => { const list = state.activeSessionId ? state.messages[state.activeSessionId] ?? [] : []; return [...list].reverse().find((message) => message.role === "assistant")?.content; };
+  async function copyLast() { const text = lastReply(); if (!text) { toast("No reply to copy yet."); return; } try { await navigator.clipboard.writeText(text); toast("Copied the last reply."); } catch { toast("Clipboard unavailable."); } }
+
+  /** Route a command the terminal would show as a popup to the matching browser screen. */
+  function openFrontend(command: unknown) {
+    const [name, value] = typeof command === "string" ? [command, null] : command && typeof command === "object" ? Object.entries(command)[0] ?? ["", null] : ["", null];
+    const field = (key: string) => value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
+    switch (name) {
+      case "OpenSessionPicker": setPalette(true); break;
+      case "Harpoon": {
+        const action = field("action");
+        if (action && typeof action === "object" && "Jump" in action) void jumpPin(Number((action as { Jump: number }).Jump));
+        else if (action && typeof action === "object" && "Pin" in action) void pinCurrent(Number((action as { Pin: number }).Pin));
+        else setPalette(true);
+        break;
+      }
+      case "OpenSpacePicker": router.go("space", state.snapshot?.active_space_id); break;
+      case "OpenModelPicker": router.go("chat"); store.openModelPicker(); break;
+      case "OpenLogin": case "ConfigureLocal": router.go("settings", "providers"); break;
+      case "OpenSettings": router.go("settings"); break;
+      case "SetTheme": props.setTheme(String(field("mode") || "system").replace("auto", "system")); break;
+      case "SetKeymap": case "SetMotion": {
+        const key = name === "SetKeymap" ? "keymap" : "motion";
+        const requested = String(field("mode") ?? "").trim();
+        const current = key === "keymap" ? (state.console?.keymap === "vim" ? "vim" : "standard") : (state.console?.motion === false ? "off" : "on");
+        const value = requested || (key === "keymap" ? (current === "vim" ? "standard" : "vim") : (current === "on" ? "off" : "on"));
+        void store.consoleRequest("pref", { key, value }).catch((error) => toast(String(error)));
+        break;
+      }
+      case "PinPanel": void pinLatestPanel((field("name") as string | null) ?? undefined).then((ok) => { if (!ok) toast("No interactive panel on screen to pin."); }); break;
+      case "OpenCopyMenu": void copyLast(); break;
+      case "OpenSwarm": router.go("automation", "swarm"); break;
+      case "OpenSkills": router.go("automation", "skills"); break;
+      case "OpenConnectors": router.go("automation", "connectors"); break;
+      case "OpenJobForm": case "OpenJobs": case "Watch": router.go("automation", name === "Watch" ? "watches" : "jobs"); break;
+      case "OpenFiles": router.go("tools", "files"); break;
+      case "OpenImage": void showImage(String(field("target") ?? "")); break;
+      case "OpenApps": router.go("tools", "apps"); break;
+      case "OpenStudio": { const deck = field("deck"); router.go("tools", "library", typeof deck === "string" && deck ? deck : undefined); break; }
+      case "OpenLibrary": router.go("tools", "library"); break;
+      case "OpenUsage": router.go("tools", "usage"); break;
+      case "Harness": router.go("tools", "harness"); break;
+      case "OpenAgents": case "Fleet": router.go("agents"); break;
+      case "Memory": router.go("space", state.snapshot?.active_space_id, "memory"); break;
+      case "OpenHelp": setHelp(true); break;
+      case "Queue": toast(`${(state.console?.queued ?? []).length} messages queued.`); break;
+      case "Quit": if (store.canNavigate()) props.onDisconnect(); break;
+      default: break;
+    }
+  }
+
+  async function runSlash(text: string) {
+    const [word, ...rest] = text.slice(1).trim().split(/\s+/);
+    if (word === "theme") { props.setTheme(rest[0] ?? (props.theme === "light" ? "dark" : "light")); return true; }
+    if (word === "copy") { await copyLast(); return true; }
+    if (word === "help") { setHelp(true); return true; }
+    const result = await store.runLine(text);
+    if (result === undefined) return legacySlash(text, store, openFrontend);
+    if (result.command === null) return false;
+    if (result.frontend) openFrontend(result.command);
+    else if (result.command === "OpenJobs") router.go("automation", "jobs");
     return true;
   }
-  const state = props.store.state;
-  const [uploading, setUploading] = createSignal(false);
-  const [attachmentError, setAttachmentError] = createSignal("");
-  async function attachImage(file: File) {
-    const space = state.snapshot?.active_space_id;
-    const session = state.activeSessionId;
-    if (!space || uploading()) return;
-    setUploading(true); setAttachmentError("");
-    try {
-      if (file.size > 10 * 1024 * 1024) throw new Error("Chat images must be 10 MiB or smaller.");
-      const result = await props.store.api.request<{ markdown: string }>(`/v1/attachments?space_id=${encodeURIComponent(space)}`, {
-        method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" },
-      });
-      if (space === state.snapshot?.active_space_id && session === state.activeSessionId) {
-        props.setComposer(`${props.composer}${props.composer ? "\n" : ""}${result.markdown}`);
-      }
-    } catch (error) { setAttachmentError(String(error)); }
-    finally { setUploading(false); }
-  }
-  createEffect(() => {
-    const update = state.composerUpdate;
-    if (update) props.setComposer(update.text);
-  });
-  createEffect(() => { if (state.loginRequested) setPage("Settings"); });
-  const activeSession = createMemo(() => state.snapshot?.sessions.find((session) => session.id === state.activeSessionId));
-  const messages = createMemo(() => state.activeSessionId ? state.messages[state.activeSessionId] ?? [] : []);
-  const draft = createMemo(() => state.activeSessionId ? state.drafts[state.activeSessionId] : undefined);
-  const sessions = createMemo(() => (state.snapshot?.sessions ?? []).filter((session) =>
-    `${session.title} ${session.slug ?? ""}`.toLowerCase().includes(props.sessionFilter.toLowerCase()),
-  ));
-  const running = createMemo(() => state.snapshot?.tasks.length ?? 0);
-  let messageScroll!: HTMLDivElement;
-  let pinnedToBottom = true;
-  const keepPinned = () => {
-    if (!messageScroll) return;
-    if (pinnedToBottom) messageScroll.scrollTop = messageScroll.scrollHeight;
-  };
-  createEffect(() => {
-    messages();
-    draft();
-    queueMicrotask(keepPinned);
-  });
 
   async function send() {
-    const text = props.composer.trim();
+    const text = composer().trim();
     if (!text) return;
-    props.setComposer("");
-    if (text.startsWith("/")) {
-      await runSlashCommand(text, props.store);
-      return;
-    }
-    if (!await props.store.command({ Send: { text } })) props.setComposer(text);
+    setComposer("");
+    if (text.startsWith("/") && !text.startsWith("//")) { if (!await runSlash(text)) setComposer(text); return; }
+    if (!await store.command({ Send: { text: text.startsWith("//") ? text.slice(1) : text } })) setComposer(text);
   }
 
-  return <MediaContext.Provider value={{ api: props.store.api, space: () => state.snapshot?.active_space_id, showReasoning: () => state.snapshot?.settings.show_reasoning ?? false }}><div class="app-shell" classList={{ "hide-hints": state.snapshot?.settings.hide_hints, "hide-stats": state.snapshot?.settings.show_stats === false }}>
-    <Show when={props.sidebar}><button class="scrim" aria-label="Close sidebar" onClick={() => props.setSidebar(false)} /></Show>
-    <aside classList={{ sidebar: true, open: props.sidebar }}>
-      <div class="sidebar-top"><div class="wordmark"><span class="brand-mark small">N</span><strong>DUGIX</strong></div><button class="icon-button mobile-only" onClick={() => props.setSidebar(false)}>×</button></div>
-      <SpacePicker store={props.store} />
-      <nav class="workspace-nav" aria-label="Workspace"><For each={workspacePages}>{(item) => <button classList={{ selected: page() === item }} aria-current={page() === item ? "page" : undefined} onClick={() => { setPage(item); props.setSidebar(false); if (item === "Usage") void props.store.loadUsage(); }}>{item}</button>}</For></nav>
-      <button class="new-chat" onClick={() => { if (!setPage("Chat")) return; void props.store.command("NewSession"); props.setSidebar(false); }}><span>＋</span> New conversation <kbd>⌘ K</kbd></button>
-      <label class="session-search"><span>⌕</span><input value={props.sessionFilter} onInput={(event) => props.setSessionFilter(event.currentTarget.value)} placeholder="Search conversations" /></label>
-      <div class="session-heading"><span>CONVERSATIONS</span><span>{sessions().length}</span></div>
-      <nav class="session-list" aria-label="Conversations">
-        <For each={sessions()} fallback={<p class="empty-small">No conversations yet.</p>}>{(session) =>
-          <button classList={{ "session-row": true, selected: session.id === state.activeSessionId }} onClick={() => { if (!setPage("Chat")) return; void props.store.selectSession(session.id); props.setSidebar(false); }}>
-            <span class="session-dot" /> <span class="session-name">{session.title || "Untitled conversation"}</span><Show when={state.snapshot?.tasks.some((task) => task.session_id === session.id)}><span class="pulse" /></Show>
-          </button>
-        }</For>
-      </nav>
-      <div class="sidebar-footer"><Show when={running() > 0}><div class="running-task">◌ {running()} task{running() === 1 ? "" : "s"} running</div></Show><button class="footer-button" onClick={() => props.setShowDetails(!props.showDetails)}>⚙ Workspace</button><button class="footer-button danger" onClick={() => { if (props.store.canNavigate()) props.onDisconnect(); }}>⇥ Disconnect</button></div>
-    </aside>
-    <main class="conversation">
-      <header class="topbar"><button class="icon-button mobile-only" onClick={() => props.setSidebar(true)} aria-label="Open sidebar">☰</button><div class="title-block"><span class="eyebrow">{page() === "Chat" ? "CONVERSATION" : "WORKSPACE"}</span><h2>{page() === "Chat" ? activeSession()?.title || "Dugix Chat" : page()}</h2></div><div class="top-actions"><ConnectionDot status={state.connection} /><Show when={running() > 0}><span class="task-count">{running()} active</span></Show><button class="icon-button" onClick={() => props.setShowDetails(!props.showDetails)} aria-label="Toggle details">⋯</button></div></header>
-      <Show when={page() !== "Chat"}><Show when={page() === "Files"}><FilesPage store={props.store} /></Show>
-        <Show when={page() === "Research activity"}><ResearchPage store={props.store} sessionId={state.activeSessionId} /></Show>
-        <Show when={page() === "Apps"}><AppsPage store={props.store} /></Show>
-        <Show when={page() === "Images/scripts"}><MediaPage store={props.store} onAttach={(markdown) => { if (setPage("Chat")) props.setComposer(`${props.composer}${props.composer ? "\n" : ""}${markdown}`); }} /></Show>
-        <Show when={page() === "Management"}><ManagementPage store={props.store} /></Show>
-        <Show when={page() === "Settings"}><SettingsPage store={props.store} /></Show>
-        <Show when={page() === "Sync"}><SyncPage store={props.store} /></Show>
-        <Show when={page() === "Conversations"}><SessionsPage store={props.store} /></Show>
-        <Show when={page() === "Usage"}><section class="workspace-page"><h1>Usage</h1><Show when={state.error}><p role="alert">{state.error}</p></Show><button onClick={() => void props.store.loadUsage()}>View usage analytics</button></section></Show>
-      </Show>
-      <Show when={page() === "Chat"}>
-      <ConversationTools store={props.store} messages={messages()} sessionId={state.activeSessionId} />
-      <div class="message-scroll" ref={messageScroll} onScroll={() => { pinnedToBottom = messageScroll.scrollHeight - messageScroll.scrollTop - messageScroll.clientHeight < 80; }}>
-        <Show when={state.error}><div class="error-banner">{state.error}</div></Show>
-        <Show when={state.status}><div class="status-banner">{state.status}</div></Show>
-        <Show when={messages().length > 0 || draft()} fallback={<EmptyState onSuggestion={(text) => props.setComposer(text)} />}>
-          <div class="message-column"><MessageList messages={messages()} /><Show when={draft()}>{(value) => <DraftView draft={value()} showDetails={props.showDetails} />}</Show></div>
-        </Show>
-      </div>
-      <Show when={state.gate && state.gate.session_id === state.activeSessionId ? state.gate : undefined}>{(gate) => <GateBar gate={gate()} onAnswer={async (answer) => { await props.store.command({ AnswerGate: { text: answer } }); props.setComposer(""); }} />}</Show>
-      <div onPaste={(event) => { const file = Array.from(event.clipboardData?.files ?? []).find((item) => item.type.startsWith("image/")); if (file) { event.preventDefault(); void attachImage(file); } }}>
-        <label class="chat-attachment">{uploading() ? "Uploading image…" : "Attach image"}<input aria-label="Attach image" type="file" accept="image/png,image/jpeg,image/webp,image/gif" disabled={uploading()} onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) void attachImage(file); event.currentTarget.value = ""; }} /></label>
-        <Show when={attachmentError()}><p class="error-banner" role="alert">{attachmentError()}</p></Show>
-        <Composer value={props.composer} setValue={props.setComposer} onSend={send} running={Boolean(activeSession() && state.snapshot?.tasks.some((task) => task.session_id === activeSession()?.id))} onStop={() => void props.store.command({ Cancel: { task: null } })} />
-      </div>
-    </Show>
+  const title = createMemo(() => {
+    const screen = route().screen;
+    if (screen === "chat") return { eyebrow: state.snapshot?.active_space_name ?? "CONVERSATION", title: activeSession()?.title || "New conversation" };
+    if (screen === "space") return { eyebrow: "SPACE", title: state.tree.find((space) => space.id === route().params[0])?.name ?? "Space" };
+    return { eyebrow: "WORKSPACE", title: screens.find((entry) => entry.id === screen)?.label ?? "" };
+  });
+
+  return <MediaContext.Provider value={{ api: store.api, space: () => state.snapshot?.active_space_id, showReasoning: () => state.snapshot?.settings.show_reasoning ?? false }}><div class="app-shell" classList={{ "hide-hints": state.snapshot?.settings.hide_hints, "hide-stats": state.snapshot?.settings.show_stats === false, "no-motion": state.console?.motion === false }}>
+    <Show when={sidebar()}><button class="scrim" aria-label="Close sidebar overlay" onClick={() => setSidebar(false)} /></Show>
+    <Sidebar store={store} router={router} open={sidebar()} onClose={() => setSidebar(false)} onDisconnect={() => { if (store.canNavigate()) props.onDisconnect(); }} onPalette={() => setPalette(true)} theme={props.theme} onTheme={() => props.setTheme(props.theme === "light" ? "dark" : props.theme === "dark" ? "system" : "light")} />
+    <main class="main">
+      <header class="topbar" classList={{ slim: route().screen !== "chat" }}>
+        <button class="icon-button mobile-only" onClick={() => setSidebar(true)} aria-label="Open sidebar"><Icon name="menu" size={18} /></button>
+        <div class="title-block"><span class="eyebrow">{title().eyebrow.toUpperCase()}</span><h2>{title().title}</h2></div>
+        <div class="top-actions">
+          <Show when={(state.snapshot?.tasks.length ?? 0) > 0}><span class="task-count"><span class="spinner" />{state.snapshot!.tasks.length} running</span></Show>
+          <Show when={state.connection !== "connected"}><span class="connection"><i />{state.connection}</span></Show>
+          <Show when={route().screen === "chat" && state.activeSessionId}><ConversationMenu store={store} /></Show>
+        </div>
+      </header>
+      <Show when={route().screen === "chat"}><ChatScreen store={store} composer={composer()} setComposer={setComposer} onSend={() => void send()} showReasoning={state.snapshot?.settings.show_reasoning ?? false} /></Show>
+      <Show when={route().screen === "space"}><SpacePage store={store} router={router} spaceId={route().params[0]} tab={route().params[1]} /></Show>
+      <Show when={route().screen === "tools"}><ToolsPage store={store} router={router} tab={route().params[0]} item={route().params[1]} onAttach={(markdown) => { if (router.go("chat")) setComposer(`${composer()}${composer() ? "\n" : ""}${markdown}`); }} onDiscuss={(text) => { if (router.go("chat")) setComposer(text); }} /></Show>
+      <Show when={route().screen === "automation"}><AutomationPage store={store} router={router} tab={route().params[0]} /></Show>
+      <Show when={route().screen === "agents"}><AgentsPage store={store} /></Show>
+      <Show when={route().screen === "research"}><ResearchPage store={store} sessionId={state.activeSessionId} /></Show>
+      <Show when={route().screen === "settings"}><SettingsPage store={store} router={router} section={route().params[0]} theme={props.theme} setTheme={props.setTheme} /></Show>
     </main>
-    <Show when={state.usage && page() === "Usage" ? state.usage : undefined}>{(usage) => <UsageModal usage={usage()} loading={state.usageLoading} onClose={() => props.store.closeUsage()} onRange={(range) => void props.store.loadUsage(range)} />}</Show>
-    <Show when={props.showDetails}><DetailsPanel store={props.store} activeSession={activeSession()} research={state.research?.sessionId === state.activeSessionId ? state.research.update : null} onClose={() => props.setShowDetails(false)} /></Show>
+    <Show when={palette()}><CommandPalette store={store} router={router} pins={pins()} onJump={(slot) => void jumpPin(slot)} onClose={() => setPalette(false)} onCommand={(name) => { router.go("chat"); setComposer(`/${name} `); }} /></Show>
+    <Show when={viewImage()}>{(image) => <div class="modal-backdrop" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) { if (image().src.startsWith("blob:")) URL.revokeObjectURL(image().src); setViewImage(undefined); } }}><figure class="image-viewer" role="dialog" aria-label={image().name}><img src={image().src} alt={image().name} /><figcaption>{image().name}<button class="icon-button" aria-label="Close image" onClick={() => setViewImage(undefined)}><Icon name="close" size={14} /></button></figcaption></figure></div>}</Show>
+    <Show when={help()}><HelpModal store={store} onClose={() => setHelp(false)} /></Show>
+    <div class="toasts" aria-live="polite"><For each={toasts()}>{(entry) => <div class="toast" role="status">{entry.text}<button class="icon-button" aria-label="Dismiss" onClick={() => setToasts((list) => list.filter((item) => item.id !== entry.id))}><Icon name="close" size={12} /></button></div>}</For></div>
   </div></MediaContext.Provider>;
 }
 
-interface ToolCallData {
-  name: string;
-  arguments: string;
-  result: string;
-}
+interface PaletteItem { group: string; label: string; detail?: string; icon: IconName; run: () => void }
 
-function MessageList(props: { messages: Message[] }) {
-  const toolCalls = createMemo(() => props.messages.filter((message) => message.role === "tool_call").map((message) => parseToolCall(message.content)));
-  const compact = createMemo(() => toolCalls().length > 10);
-  const firstToolIndex = createMemo(() => props.messages.findIndex((message) => message.role === "tool_call"));
-  return <For each={props.messages}>{(message, index) => <Show when={message.role === "tool_call" && compact()} fallback={<MessageView message={message} />}><Show when={index() === firstToolIndex()}><ToolCallsSummary calls={toolCalls()} /></Show></Show>}</For>;
-}
-
-function ToolCallsSummary(props: { calls: ToolCallData[] }) {
-  const [open, setOpen] = createSignal(false);
-  return <><button class="tool-summary" onClick={() => setOpen(true)}><span class="tool-summary-icon">⚒</span><span><strong>{props.calls.length} tool calls</strong><small>Collapsed to keep the conversation readable</small></span><span class="tool-summary-open">Inspect ↗</span></button><Show when={open()}><div class="tool-modal-backdrop" role="presentation" onClick={(event) => event.target === event.currentTarget && setOpen(false)}><section class="tool-modal" role="dialog" aria-modal="true" aria-label="Tool calls"><header><div><span class="eyebrow">ACTIVITY</span><h2>{props.calls.length} tool calls</h2></div><button class="icon-button" onClick={() => setOpen(false)} aria-label="Close tool calls">×</button></header><div class="tool-modal-list"><For each={props.calls}>{(call) => <ToolCallView call={call} />}</For></div></section></div></Show></>;
-}
-
-function MessageView(props: { message: Message }) {
-  const preferences = useContext(MediaContext);
-  if (props.message.role === "tool_call") {
-    return <ToolCallView call={parseToolCall(props.message.content)} />;
+function CommandPalette(props: { store: DugixStore; router: Router; pins: (HarpoonPin | null)[]; onJump: (slot: number) => void; onClose: () => void; onCommand: (name: string) => void }) {
+  const [query, setQuery] = createSignal("");
+  const [cursor, setCursor] = createSignal(0);
+  onMount(() => { if (!props.store.state.commands) void props.store.loadCommands(); });
+  const items = createMemo<PaletteItem[]>(() => {
+    const close = (action: () => void) => () => { action(); props.onClose(); };
+    const out: PaletteItem[] = [];
+    const titles = new Map(props.store.state.tree.flatMap((space) => (space.sessions ?? []).map((session) => [session.id, { title: session.title, space: space.name }] as const)));
+    for (const recent of props.store.state.recent) titles.set(recent.id, { title: recent.title, space: recent.space });
+    props.pins.forEach((pin, index) => { if (pin) { const known = titles.get(pin.sessionId); out.push({ group: "Harpoon", label: `${index + 1}  ${known?.title || "Pinned conversation"}`, detail: known?.space, icon: "star", run: close(() => props.onJump(index + 1)) }); } });
+    for (const recent of props.store.state.recent) out.push({ group: "Recent", label: recent.title || "Untitled conversation", detail: recent.space, icon: "chat", run: close(() => { if (props.router.go("chat")) void props.store.openSession(recent.space_id, recent.id); }) });
+    for (const space of props.store.state.tree) {
+      for (const session of space.sessions ?? []) out.push({ group: "Conversations", label: session.title || "Untitled conversation", detail: space.name, icon: session.kind === "research" ? "research" : "chat", run: close(() => { if (props.router.go("chat")) void props.store.openSession(space.id, session.id); }) });
+    }
+    for (const space of props.store.state.tree) out.push({ group: "Spaces", label: space.name, detail: `${space.sessions?.length ?? "?"} conversations`, icon: "folder", run: close(() => props.router.go("space", space.id)) });
+    const pages: [string, Screen, string | undefined, IconName][] = [["Chat", "chat", undefined, "chat"], ["Research", "research", undefined, "research"], ["Files", "tools", "files", "files"], ["Apps", "tools", "apps", "apps"], ["Library", "tools", "library", "library"], ["Usage", "tools", "usage", "usage"], ["Harness", "tools", "harness", "harness"], ["Jobs", "automation", "jobs", "play"], ["Watches", "automation", "watches", "eye"], ["Swarm", "automation", "swarm", "agents"], ["Skills", "automation", "skills", "sparkle"], ["Connectors", "automation", "connectors", "plug"], ["Agents", "agents", undefined, "agents"], ["Settings", "settings", undefined, "settings"], ["Providers", "settings", "providers", "plug"], ["Sync and devices", "settings", "sync", "globe"]];
+    for (const [label, screen, tab, icon] of pages) out.push({ group: "Go to", label, icon, run: close(() => props.router.go(screen, tab)) });
+    for (const command of [...(props.store.state.commands?.commands ?? []), ...webCommands]) out.push({ group: "Commands", label: `/${command.name}`, detail: command.desc, icon: "terminal", run: close(() => props.onCommand(command.name)) });
+    return out;
+  });
+  const filtered = createMemo(() => {
+    const words = query().toLowerCase().split(/\s+/).filter(Boolean);
+    const list = words.length ? items().filter((item) => item.group !== "Recent" && words.every((word) => `${item.label} ${item.detail ?? ""} ${item.group}`.toLowerCase().includes(word))) : items().filter((item) => item.group !== "Commands" && (item.group !== "Conversations" || !props.store.state.recent.length)).slice(0, 50);
+    return list.slice(0, 60);
+  });
+  createEffect(() => { query(); setCursor(0); });
+  let list!: HTMLDivElement;
+  createEffect(() => { const index = cursor(); queueMicrotask(() => list?.querySelector(`[data-index="${index}"]`)?.scrollIntoView({ block: "nearest" })); });
+  function onKey(event: KeyboardEvent) {
+    if (event.key === "Escape") { event.preventDefault(); props.onClose(); }
+    else if (event.key === "ArrowDown") { event.preventDefault(); setCursor((value) => Math.min(filtered().length - 1, value + 1)); }
+    else if (event.key === "ArrowUp") { event.preventDefault(); setCursor((value) => Math.max(0, value - 1)); }
+    else if (event.key === "Enter") { event.preventDefault(); filtered()[cursor()]?.run(); }
   }
-  // Memory hints are for the model; the terminal shows them as one dim line.
-  if (props.message.role === "recall") {
-    return null;
-  }
-  const assistant = props.message.role !== "user";
-  return <article classList={{ message: true, user: !assistant, assistant }}>
-    <div class="message-avatar">{assistant ? "✦" : "You"}</div>
-    <div class="message-body"><Show when={assistant}><div class="message-meta"><strong>{props.message.persona || "Dugix"}</strong><Show when={props.message.model}><span>{props.message.model}</span></Show></div></Show>
-      <Show when={props.message.reasoning}><details class="reasoning" open={preferences?.showReasoning()}><summary>Reasoning</summary><div class="reasoning-copy">{props.message.reasoning}</div></details></Show>
-      <MessageContent
-        content={props.message.content}
-        displayParts={assistant ? props.message.display_parts : undefined}
-      />
-      <Show when={props.message.tokens || props.message.cost}><div class="message-stats"><Show when={props.message.tokens}>{props.message.tokens} tokens</Show><Show when={props.message.secs}>{props.message.secs!.toFixed(1)}s</Show><Show when={props.message.cost}>${props.message.cost!.toFixed(4)}</Show></div></Show>
-    </div>
-  </article>;
+  return <div class="modal-backdrop top" role="presentation" onClick={(event) => event.target === event.currentTarget && props.onClose()}>
+    <section class="palette" role="dialog" aria-modal="true" aria-label="Search everything" onKeyDown={onKey}>
+      <div class="picker-search"><Icon name="search" size={16} /><input aria-label="Search everything" placeholder="Jump to a conversation, space, screen or command…" value={query()} onInput={(event) => setQuery(event.currentTarget.value)} ref={(element) => queueMicrotask(() => element.focus())} /><kbd>esc</kbd></div>
+      <div class="palette-list" ref={list} role="listbox">
+        <For each={filtered()} fallback={<p class="picker-empty">Nothing matches.</p>}>{(item, index) => <>
+          <Show when={index() === 0 || filtered()[index() - 1].group !== item.group}><div class="picker-group-label">{item.group}</div></Show>
+          <button role="option" data-index={index()} aria-selected={cursor() === index()} classList={{ "palette-row": true, active: cursor() === index() }} onMouseEnter={() => setCursor(index())} onClick={item.run}><Icon name={item.icon} size={15} /><span class="palette-label">{item.label}</span><Show when={item.detail}><span class="palette-detail">{item.detail}</span></Show></button>
+        </>}</For>
+      </div>
+    </section>
+  </div>;
 }
 
-function MessageContent(props: { content: string; displayParts?: DisplayPart[] | null }) {
-  const parts = createMemo(() => sanitizeDisplayParts(props.displayParts));
-  return (
-    <Show when={parts()} fallback={<MarkdownWithSources content={props.content} />}>
-      {(items) => (
-        <div class="display-parts">
-          <For each={items()}>
-            {(part, index) => (
-              <Show
-                when={part.type === "panel" ? part : undefined}
-                fallback={
-                  <Show
-                    when={index() === items().length - 1}
-                    fallback={<MarkdownContent content={part.type === "markdown" ? part.text : ""} />}
-                  >
-                    <MarkdownWithSources content={part.type === "markdown" ? part.text : ""} />
-                  </Show>
-                }
-              >
-                {(panel) => <DisplayPanel panel={panel()} />}
-              </Show>
-            )}
-          </For>
-        </div>
-      )}
-    </Show>
-  );
+function HelpModal(props: { store: DugixStore; onClose: () => void }) {
+  onMount(() => { if (!props.store.state.commands) void props.store.loadCommands(); });
+  const keys = [["Ctrl/Cmd + K", "Search conversations, spaces, screens and commands"], ["Alt + 1–9", "Jump to a harpoon slot (Alt + Shift pins the open chat)"], ["Ctrl/Cmd + /", "Switch model"], ["/", "Command menu in the composer; Tab completes"], ["Shift + Enter", "New line"], ["y / a / n", "Answer a tool approval"], ["//text", "Send a message that starts with a slash"]];
+  return <div class="modal-backdrop" role="presentation" onClick={(event) => event.target === event.currentTarget && props.onClose()} onKeyDown={(event) => event.key === "Escape" && props.onClose()}>
+    <section class="modal wide" role="dialog" aria-modal="true" aria-label="Keys and commands"><header><div><span class="eyebrow">HELP</span><h2>Keys and commands</h2></div><button class="icon-button" onClick={props.onClose} aria-label="Close help" ref={(element) => queueMicrotask(() => element.focus())}><Icon name="close" /></button></header>
+      <div class="modal-body"><div class="keys-grid"><For each={keys}>{([key, text]) => <div><kbd>{key}</kbd><span>{text}</span></div>}</For></div>
+        <div class="command-table"><For each={[...(props.store.state.commands?.commands ?? []), ...webCommands]}>{(command) => <div><code>/{command.name}</code><span>{command.desc}</span></div>}</For></div></div>
+    </section>
+  </div>;
 }
 
-function MarkdownWithSources(props: { content: string }) {
-  const sources = createMemo(() => splitSources(props.content));
-  return <><Show when={sources().body}><MarkdownContent content={sources().body} /></Show><Show when={sources().items}><section class="sources"><h3>Sources</h3><div class="source-list markdown" innerHTML={markdown(sources().items)} /></section></Show></>;
-}
-
-function splitSources(content: string): { body: string; items: string } {
-  const match = content.match(/(?:^|\n)(Sources|References):\s*\n([\s\S]*)$/i);
-  if (!match || match.index === undefined) return { body: content, items: "" };
-  return { body: content.slice(0, match.index).trimEnd(), items: match[2].trim() };
-}
-
-function ToolCallView(props: { call: ToolCallData }) {
-  return <article class="tool-message"><div class="tool-avatar">⚒</div><div class="tool-content"><details><summary><strong>{toolSummary(props.call)}</strong><span>tool call</span></summary><div class="tool-detail"><label>ARGUMENTS</label><pre>{prettyJson(props.call.arguments)}</pre><label>RESULT</label><pre>{props.call.result || "(no result)"}</pre></div></details></div></article>;
-}
-
-function parseToolCall(content: string): ToolCallData {
-  try {
-    const value = JSON.parse(content) as Partial<ToolCallData>;
-    return { name: value.name || "unknown", arguments: value.arguments || "{}", result: value.result || "" };
-  } catch {
-    return { name: "tool call", arguments: content, result: "" };
-  }
-}
-
-function prettyJson(value: string): string {
-  try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return value; }
-}
-
-function toolSummary(call: ToolCallData): string {
-  let args: Record<string, unknown> = {};
-  try { args = JSON.parse(call.arguments) as Record<string, unknown>; } catch { /* keep raw arguments below */ }
-  const text = (key: string) => typeof args[key] === "string" ? args[key] as string : "";
-  if (call.name === "batch" && Array.isArray(args.calls)) return `batch · ${args.calls.length} operations`;
-  if (call.name === "search") return `search · ${text("query") || "web query"}`;
-  if (call.name === "fetch_url") return `fetch_url · ${text("url") || "URL"}`;
-  const first = Object.values(args).find((value) => typeof value === "string") as string | undefined;
-  return first ? `${call.name} · ${first.slice(0, 90)}` : call.name;
-}
-
-function DraftView(props: { draft: StreamDraft; showDetails: boolean }) {
-  return <><Show when={props.draft.tools.length > 10} fallback={<For each={props.draft.tools}>{(tool) => <ToolCallView call={tool} />}</For>}><ToolCallsSummary calls={props.draft.tools} /></Show><article class="message assistant draft-message"><div class="message-avatar">✦</div><div class="message-body"><div class="message-meta"><strong>Dugix</strong><span class="live-label">LIVE</span></div><Show when={props.showDetails && props.draft.reasoning}><details class="reasoning" open><summary>Reasoning</summary><div class="reasoning-copy">{props.draft.reasoning}</div></details></Show><Show when={props.draft.status}><div class="stream-status">◌ {props.draft.status}</div></Show><MessageContent content={props.draft.answer} /><Show when={!props.draft.done && !props.draft.error}><span class="cursor" /></Show><Show when={props.draft.error}><div class="stream-error">{props.draft.error}</div></Show></div></article></>;
-}
-
-function Composer(props: { value: string; setValue: (value: string) => void; onSend: () => void; running: boolean; onStop: () => void }) {
-  return <div class="composer-wrap"><div class="composer"><textarea value={props.value} onInput={(event) => props.setValue(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); props.onSend(); } }} placeholder="Ask Dugix anything…" rows="1" /><div class="composer-actions"><span class="composer-hint">Shift + Enter for newline</span><Show when={props.running} fallback={<button class="send-button" onClick={props.onSend} disabled={!props.value.trim()} aria-label="Send">↑</button>}><button class="stop-button" onClick={props.onStop} aria-label="Stop response">■</button></Show></div></div><p class="disclaimer">Dugix can make mistakes. Verify important information.</p></div>;
-}
-
-function GateBar(props: { gate: Gate; onAnswer: (answer: string) => Promise<void> }) {
-  const [answer, setAnswer] = createSignal("");
-  return <div class="gate-bar"><span>◈ Dugix is waiting for your input</span><input value={answer()} onInput={(event) => setAnswer(event.currentTarget.value)} placeholder="Answer the research question…" onKeyDown={(event) => { if (event.key === "Enter" && answer().trim()) void props.onAnswer(answer()); }} /><button onClick={() => { if (answer().trim()) void props.onAnswer(answer()); }}>Reply</button></div>;
-}
-
-function EmptyState(props: { onSuggestion: (text: string) => void }) {
-  const suggestions = ["Research a complex topic", "Help me think through a decision", "Summarize my latest work"];
-  return <div class="empty-state"><div class="empty-icon">✦</div><h1>Good to see you.</h1><p>Start a conversation with your local research partner.</p><div class="suggestions"><For each={suggestions}>{(suggestion) => <button onClick={() => props.onSuggestion(suggestion)}>{suggestion}<span>↗</span></button>}</For></div></div>;
-}
-
-function DetailsPanel(props: { store: ReturnType<typeof createDugixStore>; activeSession: { model: string } | undefined; research: unknown; onClose: () => void }) {
-  const state = props.store.state;
-  return <aside class="details-panel"><div class="details-heading"><span>WORKSPACE</span><button class="icon-button" onClick={props.onClose} aria-label="Close workspace">×</button></div><label>MODEL<select value={state.snapshot?.settings.model ?? ""} onChange={(event) => void props.store.command({ SetModel: { id: event.currentTarget.value } })}><For each={state.snapshot?.models ?? []}>{(model) => <option value={model.id}>{model.name}</option>}</For></select></label><div class="toggle-row"><span>Incognito</span><button classList={{ toggle: true, on: state.snapshot?.settings.incognito }} onClick={() => void props.store.command({ Incognito: { on: !state.snapshot?.settings.incognito } })}><span /></button></div><Show when={props.research}><div class="research-card"><div class="eyebrow">RESEARCH</div><p>{researchLabel(props.research)}</p></div></Show><div class="details-divider" /><button class="utility-button" onClick={() => void props.store.command("Compact")}>⌁ Compact context</button><button class="utility-button" onClick={() => void props.store.loadUsage()}>◒ Usage analytics</button><Show when={state.usage}>{(usage) => <UsageModal usage={usage()} loading={state.usageLoading} onClose={() => props.store.closeUsage()} onRange={(range) => void props.store.loadUsage(range)} />}</Show></aside>;
-}
-
-function UsageModal(props: { usage: import("./types").UsageSnapshot; loading: boolean; onClose: () => void; onRange: (range: string) => void }) {
-  const totals = props.usage.totals;
-  return <div class="usage-modal-backdrop" role="presentation" onClick={(event) => event.target === event.currentTarget && props.onClose()}><section class="usage-modal" role="dialog" aria-modal="true" aria-label="Usage analytics"><header><div><span class="eyebrow">USAGE ANALYTICS</span><h2>{props.usage.range === "all" ? "All time" : `Last ${props.usage.range}`}</h2></div><button class="icon-button" onClick={props.onClose} aria-label="Close usage">×</button></header><nav class="usage-ranges" aria-label="Usage range"><For each={["day", "week", "month", "all"]}>{(range) => <button classList={{ selected: props.usage.range === range }} onClick={() => props.onRange(range)}>{range === "day" ? "24h" : range === "week" ? "7d" : range === "month" ? "30d" : "All"}</button>}</For></nav><div class="usage-content"><Show when={!props.loading} fallback={<p class="muted">Refreshing usage…</p>}><div class="usage-metrics"><div><strong>{totals.requests}</strong><span>requests</span></div><div><strong>{formatCount(totals.prompt_tokens + totals.completion_tokens)}</strong><span>tokens</span></div><div><strong>${totals.cost.toFixed(4)}</strong><span>cost</span></div><div><strong>{cacheRate(totals)}%</strong><span>cache hit rate</span></div></div><h3>By backend</h3><For each={props.usage.by_backend}>{(row) => <div class="usage-row"><span>{row.backend}</span><span>{row.requests ?? 0} requests · {formatCount(row.prompt_tokens + row.completion_tokens)} tokens · ${(row.cost ?? 0).toFixed(4)}</span></div>}</For><Show when={props.usage.by_backend.length === 0}><p class="muted">No usage recorded for this range.</p></Show></Show></div></section></div>;
-}
-
-function formatCount(value: number) { return new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 }).format(value); }
-function cacheRate(totals: { rated_prompt_tokens: number; rated_cache_read_tokens: number }) { return totals.rated_prompt_tokens ? Math.round((totals.rated_cache_read_tokens / totals.rated_prompt_tokens) * 100) : 0; }
-function ConnectionDot(props: { status: string }) { return <span class="connection"><i classList={{ connected: props.status === "connected" }} />{props.status}</span>; }
-function researchLabel(value: unknown) { const entry = value && typeof value === "object" ? Object.entries(value)[0] : undefined; return entry ? `${entry[0]} — ${JSON.stringify(entry[1])}` : "Research in progress"; }
-
-async function runSlashCommand(text: string, store: ReturnType<typeof createDugixStore>) {
+/** Hosts without `/v1/console/run` understand only a few command shapes. */
+async function legacySlash(text: string, store: DugixStore, open: (command: unknown) => void) {
   const [command, ...rest] = text.slice(1).trim().split(/\s+/);
   const value = rest.join(" ");
-  const commands: Record<string, unknown> = { new: "NewSession", compact: "Compact", cancel: { Cancel: { task: null } }, usage: "OpenUsage" };
-  if (command === "research") commands.research = { RunResearch: { topic: value, gated: true } };
+  const commands: Record<string, unknown> = { new: "NewSession", compact: "Compact", cancel: { Cancel: { task: null } }, research: { RunResearch: { topic: value, gated: true } }, incognito: { Incognito: { on: value !== "off" } }, retry: "Retry", undo: "Undo", export: "Export" };
   if (command === "model" && value) commands.model = { SetModel: { id: value } };
-  if (command === "incognito") commands.incognito = { Incognito: { on: value !== "off" } };
-  if (commands[command]) await store.command(commands[command]);
-  else await store.command({ Send: { text } });
+  const views: Record<string, unknown> = { usage: "OpenUsage", files: { OpenFiles: { tab: "Files" } }, apps: "OpenApps", config: "OpenSettings", model: "OpenModelPicker", swarm: "OpenSwarm", skills: "OpenSkills", login: "OpenLogin", jobs: "OpenJobs" };
+  if (commands[command]) return store.command(commands[command]);
+  if (views[command]) { open(views[command]); return true; }
+  return store.command({ Send: { text } });
 }

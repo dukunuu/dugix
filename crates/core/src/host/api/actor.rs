@@ -78,13 +78,15 @@ pub(super) async fn app_actor(
     host_token: Arc<String>,
 ) {
     let mut admin = crate::host::admin::State::default();
+    let (mut panels, mut panel_calls) = crate::host::panels_view::Panels::new();
     loop {
         tokio::select! {
             () = shutdown.notified() => break,
             request = requests.recv() => {
                 let Some(request) = request else { break; };
-                handle_actor_request(&mut app, &mut admin, request);
+                handle_actor_request(&mut app, &mut admin, &mut panels, request);
             }
+            Some(completion) = panel_calls.recv() => panels.finish(&mut app, completion),
             event = app.next_event() => {
                 admin.observe(&event);
                 let wire = redact_wire_event(WireEvent::from(event.clone()), &app, host_token.as_str());
@@ -152,6 +154,7 @@ fn write_workspace(
 fn handle_actor_request(
     app: &mut App,
     admin: &mut crate::host::admin::State,
+    panels: &mut crate::host::panels_view::Panels,
     request: HostRequest,
 ) {
     match request {
@@ -208,6 +211,12 @@ fn handle_actor_request(
                 .any(|prefix| route.starts_with(prefix))
             {
                 crate::host::management::dispatch(app, &method, &route, &query, &body)
+            } else if route == "/v1/console/panel" || route == "/v1/console/pinned" {
+                crate::host::panels_view::dispatch(app, panels, &method, &route, &body)
+            } else if route == "/v1/console/studio" || route.starts_with("/v1/console/studio/") {
+                crate::host::studio_view::dispatch(app, &method, &route, &query, &body)
+            } else if route.starts_with("/v1/console/") {
+                crate::host::console::dispatch(app, &method, &route, &body)
             } else if route.starts_with("/v1/media") {
                 crate::host::media::dispatch(app, &method, &query, &body)
             } else {

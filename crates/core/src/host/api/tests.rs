@@ -772,3 +772,171 @@ async fn host_sse_and_http_blob_transfer_are_hermetic() {
     assert_eq!(response_body(&downloaded), bytes);
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn console_routes_expose_tree_catalog_and_model_preferences() {
+    let mut app = test_app();
+    app.models = vec![test_model("gpt-test", BackendTag::OpenAi)];
+    let model_id = crate::app::composite_id(&app.models[0]);
+    let session = app
+        .db
+        .create_session("first chat", "gpt-test", &app.active_space.id, "chat")
+        .unwrap();
+    let mut server = HostServer::bind(app, HostConfig::new(0, "host-secret"))
+        .await
+        .unwrap();
+    let get = |path: &'static str| request("GET", path, Some("host-secret"), &[]);
+
+    let response = raw_request(server.local_addr(), get("/v1/console/tree")).await;
+    let tree: serde_json::Value = serde_json::from_slice(response_body(&response)).unwrap();
+    let active = tree["spaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|space| space["active"] == true)
+        .expect("active space listed");
+    assert_eq!(active["sessions"][0]["id"], session.id.as_str());
+    assert_eq!(active["sessions"][0]["title"], "first chat");
+
+    let response = raw_request(server.local_addr(), get("/v1/console/commands")).await;
+    let catalog: serde_json::Value = serde_json::from_slice(response_body(&response)).unwrap();
+    assert!(
+        catalog["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|command| command["name"] == "research")
+    );
+
+    let body = serde_json::json!({ "id": model_id }).to_string();
+    let response = raw_request(
+        server.local_addr(),
+        request(
+            "POST",
+            "/v1/console/favorite",
+            Some("host-secret"),
+            body.as_bytes(),
+        ),
+    )
+    .await;
+    let toggled: serde_json::Value = serde_json::from_slice(response_body(&response)).unwrap();
+    assert_eq!(toggled["favorite"], true);
+    let response = raw_request(server.local_addr(), get("/v1/console/models")).await;
+    let models: serde_json::Value = serde_json::from_slice(response_body(&response)).unwrap();
+    assert_eq!(models["models"][0]["favorite"], true);
+    assert_eq!(models["models"][0]["backend"], "OpenAI");
+
+    for path in [
+        "/v1/console/state",
+        "/v1/console/jobs",
+        "/v1/console/connectors",
+        "/v1/console/memory",
+        "/v1/console/harness",
+        "/v1/console/library",
+        "/v1/console/agents",
+    ] {
+        let response = raw_request(server.local_addr(), get(path)).await;
+        assert!(
+            String::from_utf8_lossy(&response).starts_with("HTTP/1.1 200"),
+            "{path}: {}",
+            String::from_utf8_lossy(&response)
+        );
+    }
+    let response = raw_request(
+        server.local_addr(),
+        request("GET", "/v1/console/tree", None, &[]),
+    )
+    .await;
+    assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 401"));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn browser_panels_render_act_and_share_saved_state_with_the_terminal() {
+    const COUNTER: &str = "root = Panel(\"Weekly Counter\", [Text(\"Count: \" + $count), Input($name, \"Name\"), Buttons([Button(\"Add\", @Set($count, $count + 1))])])\n$count = 0\n$name = \"\"";
+    let app = test_app();
+    let session = app
+        .db
+        .create_session("panels", "gpt-test", &app.active_space.id, "chat")
+        .unwrap();
+    let mut server = HostServer::bind(app, HostConfig::new(0, "host-secret"))
+        .await
+        .unwrap();
+    let post = |body: serde_json::Value| {
+        request(
+            "POST",
+            "/v1/console/panel",
+            Some("host-secret"),
+            body.to_string().as_bytes(),
+        )
+    };
+    let open = serde_json::json!({ "op": "open", "id": "p1", "program": COUNTER, "session_id": session.id, "occurrence": 0 });
+    let response = raw_request(server.local_addr(), post(open.clone())).await;
+    let view: serde_json::Value = serde_json::from_slice(response_body(&response)).unwrap();
+    assert_eq!(view["title"], "Weekly Counter");
+    assert_eq!(view["nodes"][0]["text"], "Count: 0");
+    let button = view["nodes"][2]["i"].clone();
+    let response = raw_request(
+        server.local_addr(),
+        post(serde_json::json!({ "op": "button", "id": "p1", "node": button, "item": 0 })),
+    )
+    .await;
+    let view: serde_json::Value = serde_json::from_slice(response_body(&response)).unwrap();
+    assert_eq!(view["nodes"][0]["text"], "Count: 1", "{view}");
+    // A fresh open (another tab, or the terminal) restores the saved count.
+    let reopened = serde_json::json!({ "op": "open", "id": "p2", "program": COUNTER, "session_id": session.id, "occurrence": 0 });
+    let response = raw_request(server.local_addr(), post(reopened)).await;
+    let view: serde_json::Value = serde_json::from_slice(response_body(&response)).unwrap();
+    assert_eq!(view["nodes"][0]["text"], "Count: 1");
+    let response = raw_request(
+        server.local_addr(),
+        post(serde_json::json!({ "op": "pin", "id": "p2", "name": "counter" })),
+    )
+    .await;
+    let pinned: serde_json::Value = serde_json::from_slice(response_body(&response)).unwrap();
+    assert_eq!(pinned["pinned"]["name"], "counter");
+    let response = raw_request(
+        server.local_addr(),
+        request("GET", "/v1/console/pinned", Some("host-secret"), &[]),
+    )
+    .await;
+    assert!(String::from_utf8_lossy(&response).contains("\"counter\""));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn local_command_connectors_require_a_direct_loopback_browser() {
+    let mut server = HostServer::bind(test_app(), HostConfig::new(0, "host-secret"))
+        .await
+        .unwrap();
+    let body = br#"{"name":"probe","command":""}"#;
+    let mut forwarded = request(
+        "POST",
+        "/v1/console/connector/local",
+        Some("host-secret"),
+        body,
+    );
+    // A tunnel or proxy forwards from loopback but names the real client.
+    let at = forwarded
+        .windows(2)
+        .position(|window| window == b"\r\n")
+        .unwrap()
+        + 2;
+    forwarded.splice(at..at, b"X-Forwarded-For: 203.0.113.9\r\n".iter().copied());
+    let response = raw_request(server.local_addr(), forwarded).await;
+    assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 403"));
+    let response = raw_request(
+        server.local_addr(),
+        request(
+            "POST",
+            "/v1/console/connector/local",
+            Some("host-secret"),
+            body,
+        ),
+    )
+    .await;
+    // Direct loopback passes the gate and reaches validation.
+    let text = String::from_utf8_lossy(&response);
+    assert!(text.starts_with("HTTP/1.1 400"), "{text}");
+    server.shutdown().await;
+}

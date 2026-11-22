@@ -54,6 +54,8 @@ export interface Snapshot {
   models: Model[];
   settings: Settings;
   tasks: Task[];
+  /** Messages of the active session waiting for its running reply. */
+  queued?: string[];
   /** Reconnectable research projection; older hosts omit this field. */
   research?: Record<string, ResearchSnapshot>;
 }

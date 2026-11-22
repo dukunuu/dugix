@@ -94,8 +94,8 @@ export function AppsPage(props: { store: DugixStore }) {
     finally { if (current === generation) setBusy(false); }
   }
   const appUrl = () => selected()?.url ? new URL(selected()!.url!, props.store.api.baseUrl).href : "";
-  return <section class="workspace-page apps-page"><h1>Apps</h1><p class="muted">Apps in {props.store.state.snapshot?.active_space_name}</p>
-    <button disabled={busy()} onClick={() => { if (discard()) void catalog(); }}>Refresh apps</button>
+  return <div class="panel apps-page">
+    <div class="panel-toolbar"><p class="muted small">Apps in {props.store.state.snapshot?.active_space_name}. Ask Dugix in chat to build or change one.</p><button disabled={busy()} onClick={() => { if (discard()) void catalog(); }}>Refresh apps</button></div>
     <Show when={error()}><p class="error-banner" role="alert">{error()}</p></Show>
     <Show when={busy()}><p role="status">Loading…</p></Show>
     <div class="app-catalog"><For each={apps()} fallback={<Show when={!busy()}><p class="muted">No apps in this space. Ask Dugix to build one in Chat.</p></Show>}>{(app) => <button classList={{ selected: selected()?.name === app.name }} disabled={busy()} onClick={() => void select(app)}>{app.name}</button>}</For></div>
@@ -112,5 +112,5 @@ export function AppsPage(props: { store: DugixStore }) {
       <Show when={source()}><textarea class="app-source" aria-label="App source editor" spellcheck={false} value={text()} disabled={busy()} onInput={(event) => setText(event.currentTarget.value)} /><div class="app-editor-actions"><button disabled={busy() || !dirty()} onClick={() => void save()}>Save file</button><button disabled={busy()} onClick={() => void load(path())}>Reload file</button><span role="status">{dirty() ? "Unsaved changes" : "Saved"}</span></div></Show>
       <button class="danger" disabled={busy() || dirty()} onClick={() => void remove()}>Delete app</button>
     </div>}</Show>
-  </section>;
+  </div>;
 }

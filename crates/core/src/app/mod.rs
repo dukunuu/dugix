@@ -73,7 +73,7 @@ pub use state::{
 mod subagents;
 mod swarm;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod tool_view;
 mod transcribe;
 pub use tool_view::{BatchEntry, Source, ToolOutcome, ToolView, tool_call_view};
@@ -938,6 +938,10 @@ pub struct App {
     /// User additions from `system_prompt.md`, loaded at boot.
     pub system_prompt_overlay: String,
     pub interactive_ui: bool,
+    /// The frontend renders `dugix-ui` panels without being the terminal
+    /// (the host's browser client). Unlike `interactive_ui` it grants nothing
+    /// beyond advertising the panel language and repairing broken panels.
+    pub renders_panels: bool,
     pub interactive_approvals: bool,
     pub approvals: ApprovalState,
     pub deck_link: Arc<std::sync::Mutex<crate::deck::link::Context>>,
@@ -1132,6 +1136,7 @@ impl App {
             base_system_prompt: config::BASE_SYSTEM_PROMPT.to_string(),
             system_prompt_overlay: String::new(),
             interactive_ui: false,
+            renders_panels: false,
             interactive_approvals: false,
             approvals: ApprovalState::default(),
             deck_link: Arc::default(),
@@ -1442,6 +1447,12 @@ impl App {
             "chat mode — no workspace".to_string()
         });
         Ok(())
+    }
+
+    /// Whether replies are shown by a client that runs `dugix-ui` panels.
+    #[must_use]
+    pub const fn panels_shown(&self) -> bool {
+        self.interactive_ui || self.renders_panels
     }
 
     pub fn training_enabled(&self) -> bool {

@@ -1,5 +1,6 @@
-import { createStore } from "solid-js/store";
+import { createStore, reconcile } from "solid-js/store";
 import { DugixApi } from "./api";
+import type { CommandCatalog, ConsoleState, RichModel, RunResult, TreeSpace } from "./console";
 import type {
   Gate,
   Message,
@@ -28,6 +29,17 @@ interface State {
   error: string | null;
   composerUpdate: { text: string; revision: number } | null;
   loginRequested: number;
+  statusRevision: number;
+  modelPickerRequested: number;
+  /** Every space with its conversations; the active space always has its list. */
+  tree: TreeSpace[];
+  /** Recent conversations across spaces, newest first (the harpoon list). */
+  recent: { id: string; title: string; space: string; space_id: string }[];
+  console: ConsoleState | null;
+  models: RichModel[];
+  commands: CommandCatalog | null;
+  /** False against older hosts without `/v1/console/*`. */
+  consoleAvailable: boolean;
 }
 
 const initialState: State = {
@@ -46,6 +58,14 @@ const initialState: State = {
   error: null,
   composerUpdate: null,
   loginRequested: 0,
+  statusRevision: 0,
+  modelPickerRequested: 0,
+  tree: [],
+  recent: [],
+  console: null,
+  models: [],
+  commands: null,
+  consoleAvailable: true,
 };
 
 const wait = (milliseconds: number) =>
@@ -68,6 +88,8 @@ export function createDugixStore(api: DugixApi) {
   let navigationGuard: (() => boolean) | undefined;
   let selectionInitialized = false;
   let eventsAbort: AbortController | undefined;
+  let liveTimer = 0;
+  let hostActive: string | null | undefined;
   let refreshVersion = 0;
   let streamVersion = 0;
   const messageVersions = new Map<string, number>();
@@ -87,6 +109,7 @@ export function createDugixStore(api: DugixApi) {
         selectionInitialized = false;
       }
       setState("snapshot", snapshot);
+      const consoleRefresh = refreshConsole(snapshot);
       for (const task of snapshot.tasks) {
         if (task.buffer === undefined || !task.session_id || streams !== streamVersion) continue;
         const existing = state.drafts[task.session_id];
@@ -108,7 +131,10 @@ export function createDugixStore(api: DugixApi) {
           void loadMessages(sessionId).then((loaded) => { if (loaded && state.drafts[sessionId]?.taskId === draft.taskId) setState("drafts", sessionId, undefined); });
         }
       }
-      const active = snapshot.active_session_id ?? (selectionInitialized ? state.activeSessionId : snapshot.sessions[0]?.id ?? null);
+      // The host clearing its session (a new chat from any command path) clears ours too.
+      const cleared = snapshot.active_session_id === null && typeof hostActive === "string";
+      hostActive = snapshot.active_session_id;
+      const active = cleared ? null : snapshot.active_session_id ?? (selectionInitialized ? state.activeSessionId : snapshot.sessions[0]?.id ?? null);
       const next = active && snapshot.sessions.some((session) => session.id === active) ? active : null;
       setState("activeSessionId", next);
       selectionInitialized = true;
@@ -117,6 +143,7 @@ export function createDugixStore(api: DugixApi) {
       if (!snapshot.active_session_id && next) void api.command({ ResolveSession: { id: next } });
       setState("error", messageErrors.get(next ?? "") ?? null);
       if (next && !state.messages[next]) void loadMessages(next);
+      await consoleRefresh;
     } catch (error) {
       setState("error", error instanceof Error ? error.message : String(error));
     }
@@ -191,6 +218,7 @@ export function createDugixStore(api: DugixApi) {
     switch (event.type) {
       case "status":
         setState("status", event.payload);
+        setState("statusRevision", (value) => value + 1);
         break;
       case "composer_set":
         setState("composerUpdate", { text: event.payload, revision: (state.composerUpdate?.revision ?? 0) + 1 });
@@ -229,6 +257,45 @@ export function createDugixStore(api: DugixApi) {
         // New server events must not break older clients.
         break;
     }
+  }
+
+  let consoleVersion = 0;
+  async function refreshConsole(snapshot: Snapshot) {
+    const version = ++consoleVersion;
+    const fallbackTree = async (): Promise<TreeSpace[]> => {
+      const spaces = await api.request<{ spaces: { id: string; name: string }[] }>("/v1/spaces").then((value) => value.spaces).catch(() => [{ id: snapshot.active_space_id, name: snapshot.active_space_name }]);
+      if (!spaces.some((space) => space.id === snapshot.active_space_id)) spaces.unshift({ id: snapshot.active_space_id, name: snapshot.active_space_name });
+      return spaces.map((space) => ({
+        id: space.id, name: space.name, active: space.id === snapshot.active_space_id,
+        sessions: space.id === snapshot.active_space_id ? snapshot.sessions.map((session) => ({ id: session.id, title: session.title, slug: session.slug, kind: session.kind, created_at: session.created_at })) : null,
+      }));
+    };
+    if (!state.consoleAvailable) {
+      const tree = await fallbackTree();
+      if (version === consoleVersion && !stopped) setState("tree", reconcile(tree, { key: "id" }));
+      return;
+    }
+    const [tree, consoleState, models] = await Promise.allSettled([
+      api.request<{ spaces: TreeSpace[]; recent?: State["recent"] }>("/v1/console/tree"),
+      api.request<ConsoleState>("/v1/console/state"),
+      api.request<{ models: RichModel[] }>("/v1/console/models"),
+    ]);
+    if (version !== consoleVersion || stopped) return;
+    if (tree.status === "rejected" || !Array.isArray(tree.value?.spaces)) {
+      setState("consoleAvailable", false);
+      setState("tree", reconcile(await fallbackTree(), { key: "id" }));
+      return;
+    }
+    setState("tree", reconcile(tree.value.spaces, { key: "id" }));
+    setState("recent", reconcile(tree.value.recent ?? [], { key: "id" }));
+    if (consoleState.status === "fulfilled" && typeof consoleState.value?.work_mode === "string") setState("console", consoleState.value);
+    if (models.status === "fulfilled" && Array.isArray(models.value?.models)) setState("models", reconcile(models.value.models, { key: "id" }));
+    if (!state.commands) void loadCommands();
+  }
+
+  async function loadCommands() {
+    try { const value = await api.request<CommandCatalog>("/v1/console/commands"); setState("commands", Array.isArray(value?.commands) ? { commands: value.commands, skills: value.skills ?? [] } : { commands: [], skills: [] }); }
+    catch { setState("commands", { commands: [], skills: [] }); }
   }
 
   async function loadUsage(range = "all") {
@@ -289,9 +356,15 @@ export function createDugixStore(api: DugixApi) {
       stopped = false;
       void refresh();
       void runEvents();
+      // Tool approvals and queue changes surface through state, not events.
+      liveTimer = window.setInterval(() => {
+        if (!state.consoleAvailable || !state.snapshot?.tasks.length) return;
+        void api.request<ConsoleState>("/v1/console/state").then((value) => { if (!stopped && typeof value?.work_mode === "string") setState("console", value); }).catch(() => undefined);
+      }, 1200);
     },
     stop() {
       stopped = true;
+      window.clearInterval(liveTimer);
       eventsAbort?.abort();
     },
     async command(command: unknown) {
@@ -310,6 +383,59 @@ export function createDugixStore(api: DugixApi) {
         return false;
       }
     },
+    loadCommands,
+    /** Run a slash line through the host's own parser; `undefined` means the host is too old. */
+    async runLine(line: string): Promise<RunResult | undefined> {
+      if (!state.consoleAvailable) return undefined;
+      try {
+        const result = await api.request<RunResult>("/v1/console/run", { method: "POST", body: JSON.stringify({ line }) });
+        if (!result || typeof result.frontend !== "boolean") return undefined;
+        setState("error", null);
+        void refresh();
+        return result;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/not found|404/i.test(message)) return undefined;
+        setState("status", message);
+        setState("statusRevision", (value) => value + 1);
+        return { command: null, frontend: true };
+      }
+    },
+    async consoleRequest<T>(path: string, body?: unknown): Promise<T> {
+      const result = await api.request<T>(`/v1/console/${path}`, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) });
+      void refresh();
+      return result;
+    },
+    async switchSpace(spaceId: string) {
+      const space = state.tree.find((entry) => entry.id === spaceId);
+      if (!space || spaceId === state.snapshot?.active_space_id) return true;
+      if (!(navigationGuard?.() ?? true)) return false;
+      try { await api.command({ SwitchSpace: { name: space.name } }); setState("error", null); await refresh(); return true; }
+      catch (error) { setState("error", error instanceof Error ? error.message : String(error)); return false; }
+    },
+    async openSession(spaceId: string, sessionId: string) {
+      if (spaceId !== state.snapshot?.active_space_id) {
+        const space = state.tree.find((entry) => entry.id === spaceId);
+        if (!space) return;
+        try { await api.command({ SwitchSpace: { name: space.name } }); }
+        catch (error) { setState("error", error instanceof Error ? error.message : String(error)); return; }
+      }
+      setState("activeSessionId", sessionId);
+      selectionInitialized = true;
+      if (!state.messages[sessionId]) void loadMessages(sessionId);
+      try { await api.command({ ResolveSession: { id: sessionId } }); }
+      catch (error) { setState("error", error instanceof Error ? error.message : String(error)); }
+      await refresh();
+    },
+    async createSpace(name: string) {
+      const value = name.trim();
+      if (!value) return;
+      await api.request(`/v1/spaces?name=${encodeURIComponent(value)}`, { method: "POST" });
+      await api.command({ SwitchSpace: { name: value } });
+      await refresh();
+    },
+    openModelPicker() { setState("modelPickerRequested", (value) => value + 1); },
+    showStatus(text: string) { setState("status", text); setState("statusRevision", (value) => value + 1); },
     async selectSession(sessionId: string) {
       setState("activeSessionId", sessionId);
       selectionInitialized = true;

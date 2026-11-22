@@ -316,6 +316,9 @@ mod reference_tests;
 mod terminal_library_tests;
 #[cfg(test)]
 mod terminal_overview_tests;
+#[cfg(test)]
+#[path = "interactive/web_parity_tests.rs"]
+mod web_parity_tests;
 
 #[cfg(test)]
 #[path = "interactive/motion_tests.rs"]

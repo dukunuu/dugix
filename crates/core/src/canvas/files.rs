@@ -88,7 +88,8 @@ fn retitled_doc(doc: &Doc, title: &str) -> Result<Doc> {
         .map_err(|e| anyhow::anyhow!("{}: {}", e[0].path, e[0].message))
 }
 
-fn read_deck(path: &Path) -> Result<Deck> {
+/// Read a checked deck from a resolved library path.
+pub fn read_deck(path: &Path) -> Result<Deck> {
     Deck::check(&std::fs::read_to_string(path)?)
         .map_err(|e| anyhow::anyhow!("{}: {}", e[0].path, e[0].message))
 }
@@ -122,7 +123,8 @@ pub fn sheet_output(
     })
 }
 
-fn read_doc(path: &Path) -> Result<Doc> {
+/// Read a checked doc from a resolved library path.
+pub fn read_doc(path: &Path) -> Result<Doc> {
     Doc::check(&std::fs::read_to_string(path)?)
         .map_err(|e| anyhow::anyhow!("{}: {}", e[0].path, e[0].message))
 }

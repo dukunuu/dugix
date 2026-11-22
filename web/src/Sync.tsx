@@ -2,6 +2,7 @@ import { For, Show, createSignal, onMount } from "solid-js";
 import { DugixApi } from "./api";
 import { forgetDevice, knownDevices, type KnownDevice } from "./devices";
 import type { DugixStore } from "./state";
+import { Icon } from "./ui";
 
 interface SyncState { device_id: string; device_name: string; peers: { peer_id: string; table: string; last_synced_at: string | null }[] }
 interface FileChange { space_id: string; name: string; hash: string; size: number }
@@ -82,12 +83,12 @@ export function SyncPage(props: { store: DugixStore }) {
     } catch (error) { setError(String(error)); }
     finally { setBusy(false); }
   }
-  return <section class="workspace-page sync-page"><h1>Sync and devices</h1><p class="muted">{state()?.device_name} · {state()?.device_id}</p><p>Sync merges all spaces using the host’s existing conflict rules. Provider credentials stay on each host.</p>
-    <Show when={error()}><p class="error-banner" role="alert">{error()}</p></Show><p role="status">{status()}</p>
-    <fieldset disabled={busy()}><legend>Sync with a host</legend><label>Peer host URL<input type="url" value={url()} placeholder="http://127.0.0.1:8643" onInput={(event) => setUrl(event.currentTarget.value)} /></label><label>Peer bearer token<input type="password" autocomplete="off" value={token()} onInput={(event) => setToken(event.currentTarget.value)} /></label><button disabled={!url() || !token()} onClick={() => void sync()}>Sync now</button></fieldset>
-    <Show when={warnings().length}><ul><For each={warnings()}>{(warning) => <li>{warning}</li>}</For></ul></Show>
-    <h2>Offline exchange</h2><button disabled={busy()} onClick={() => void exportBundle()}>Download sync bundle</button><label class="upload-button">Import sync bundle<input type="file" accept=".zip" disabled={busy()} onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) void importBundle(file); event.currentTarget.value = ""; }} /></label>
-    <h2>Remembered hosts</h2><For each={devices()} fallback={<p class="muted">No remembered hosts.</p>}>{(device) => <article class="file-row"><div><strong>{device.name}</strong><small>{device.url}</small></div><div><button disabled={busy()} onClick={() => choose(device)}>Use for sync</button><button disabled={busy()} onClick={() => setDevices(forgetDevice(device.hostId))}>Forget access</button></div></article>}</For>
-    <h2>Recent sync</h2><For each={state()?.peers ?? []} fallback={<p class="muted">No sync history yet.</p>}>{(peer) => <p class="muted">{peer.peer_id} · {peer.table} · {peer.last_synced_at ?? "never"}</p>}</For>
-  </section>;
+  return <div class="sync-page"><div class="section-head"><Icon name="globe" size={16} /><div><h2>Sync and devices</h2><p class="muted small">{state()?.device_name} · {state()?.device_id}</p></div></div><p class="muted small">Sync merges all spaces using the host's conflict rules. Provider credentials stay on each host.</p>
+    <Show when={error()}><p class="error-banner" role="alert">{error()}</p></Show><Show when={status()}><p role="status" class="muted small">{status()}</p></Show>
+    <fieldset disabled={busy()} class="sub-card"><div class="sub-head"><strong>Sync with a host</strong></div><div class="form-grid"><label class="field">Peer host URL<input type="url" value={url()} placeholder="http://127.0.0.1:8643" onInput={(event) => setUrl(event.currentTarget.value)} /></label><label class="field">Peer bearer token<input type="password" autocomplete="off" value={token()} onInput={(event) => setToken(event.currentTarget.value)} /></label></div><div class="form-actions start"><button class="primary" disabled={!url() || !token()} onClick={() => void sync()}>Sync now</button></div></fieldset>
+    <Show when={warnings().length}><ul class="warning-list"><For each={warnings()}>{(warning) => <li>{warning}</li>}</For></ul></Show>
+    <div class="sub-card"><div class="sub-head"><strong>Offline exchange</strong><span class="muted small">Move a bundle by hand when hosts cannot reach each other.</span></div><div class="form-actions start"><button disabled={busy()} onClick={() => void exportBundle()}>Download sync bundle</button><label class="button-like">Import sync bundle<input class="visually-hidden" type="file" accept=".zip" disabled={busy()} onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) void importBundle(file); event.currentTarget.value = ""; }} /></label></div></div>
+    <div class="sub-card"><div class="sub-head"><strong>Remembered hosts</strong></div><For each={devices()} fallback={<p class="muted small">No remembered hosts.</p>}>{(device) => <article class="list-row"><Icon name="globe" size={15} class="row-icon" /><div class="row-main"><strong>{device.name}</strong><small>{device.url}</small></div><div class="row-actions"><button disabled={busy()} onClick={() => choose(device)}>Use for sync</button><button class="danger" disabled={busy()} onClick={() => setDevices(forgetDevice(device.hostId))}>Forget access</button></div></article>}</For></div>
+    <div class="sub-card"><div class="sub-head"><strong>Recent sync</strong></div><For each={state()?.peers ?? []} fallback={<p class="muted small">No sync history yet.</p>}>{(peer) => <p class="muted small">{peer.peer_id} · {peer.table} · {peer.last_synced_at ?? "never"}</p>}</For></div>
+  </div>;
 }

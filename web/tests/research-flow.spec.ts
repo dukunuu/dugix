@@ -45,7 +45,7 @@ async function openWorkspace(page: Page, isMobile: boolean, name: string) {
 
 test("research flow targets the selected session and exposes gate, steer, context and export", async ({ page, isMobile }) => {
   const requests = await connectResearch(page);
-  await openWorkspace(page, isMobile, "Research activity");
+  await openWorkspace(page, isMobile, "Research");
   await expect(page.getByText("Which scope?", { exact: true })).toBeVisible();
   await page.getByLabel("Steer this research").fill("Check primary sources");
   await page.getByRole("button", { name: /Queue steer/i }).click();
@@ -67,13 +67,13 @@ test("research flow targets the selected session and exposes gate, steer, contex
     await expect((await download).suggestedFilename()).toMatch(/\.md$/);
   }
   await openWorkspace(page, isMobile, "Chat");
-  await page.getByRole("button", { name: "Tools", exact: true }).click();
+  await page.getByRole("button", { name: "Conversation actions", exact: true }).click();
   await expect(page.getByText(/20 conversation tokens/)).toBeVisible();
 });
 
 test("research starts without a selected session and can stop a running job", async ({ page, isMobile }) => {
   const requests = await connectResearch(page, { selected: false, running: false });
-  await openWorkspace(page, isMobile, "Research activity");
+  await openWorkspace(page, isMobile, "Research");
   await page.getByLabel("Start research").fill("Fresh topic");
   await page.getByRole("button", { name: "Start", exact: true }).click();
   const start = requests.find((request) => request.path === "/v1/research/start");
