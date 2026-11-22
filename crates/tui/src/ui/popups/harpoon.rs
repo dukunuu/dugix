@@ -52,6 +52,7 @@ pub fn run(app: &mut AppView, action: HarpoonAction) -> Result<()> {
     }
     match action {
         HarpoonAction::Open => {
+            app.reload_pins();
             let mut pins = Vec::new();
             for (slot, id) in app.session_pins.iter_mut().enumerate() {
                 if let Some(key) = id {

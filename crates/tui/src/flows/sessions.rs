@@ -114,18 +114,38 @@ impl AppView {
             self.push_status("nothing to pin yet — open a chat first".to_string());
             return;
         };
+        self.reload_pins();
+        for pin in &mut self.session_pins {
+            if pin.as_deref() == Some(session.as_str()) {
+                *pin = None;
+            }
+        }
         self.session_pins[slot] = Some(session);
+        self.save_pins();
         self.push_status(format!("pinned to Harpoon slot {}", slot + 1));
+    }
+
+    /// Pins live in the database so the browser and the terminal share them.
+    pub(crate) fn reload_pins(&mut self) {
+        self.session_pins = dugix_core::harpoon::load(&self.core.db);
+    }
+
+    pub(crate) fn save_pins(&mut self) {
+        if let Err(error) = dugix_core::harpoon::save(&self.core.db, &self.session_pins) {
+            self.push_status(format!("saving harpoon pins failed: {error}"));
+        }
     }
 
     /// Open the chat pinned to this slot, or tell the user the slot is free.
     pub fn open_pin(&mut self, slot: usize) -> Result<()> {
+        self.reload_pins();
         let Some(id) = self.session_pins[slot].clone() else {
             self.push_status(format!("Harpoon slot {} is empty", slot + 1));
             return Ok(());
         };
         if self.core.db.get_session(&id)?.is_none() {
             self.session_pins[slot] = None;
+            self.save_pins();
             self.push_status("that pinned chat was deleted".to_string());
             return Ok(());
         }
@@ -141,6 +161,7 @@ impl AppView {
             && slot != 0
         {
             self.session_pins.swap(0, slot);
+            self.save_pins();
         }
     }
 }

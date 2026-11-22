@@ -414,6 +414,7 @@ impl AppView {
         remote_images.set_enabled(false);
         let background_mode = load_background_mode(&core);
         let vim_enabled = load_vim_enabled(&core);
+        let session_pins = dugix_core::harpoon::load(&core.db);
         let mut theme = crate::theme::load();
         theme.set_background_mode(background_mode);
         let mut interactive = crate::interactive::Widgets::default();
@@ -468,7 +469,7 @@ impl AppView {
             session_mode: SessionMode::Browse,
             session_edit: String::new(),
             session_preview: None,
-            session_pins: Default::default(),
+            session_pins,
             harpoon: crate::ui::popups::harpoon::Switcher::default(),
             files_selected: 0,
             files_filter: String::new(),

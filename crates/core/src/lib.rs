@@ -22,6 +22,7 @@ pub mod eval;
 pub mod extract;
 pub mod filesearch;
 pub mod fleet;
+pub mod harpoon;
 pub mod highlight;
 pub mod host;
 pub mod interactive;
