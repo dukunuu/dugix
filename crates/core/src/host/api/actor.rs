@@ -200,6 +200,7 @@ fn handle_actor_request(
             method,
             query,
             body,
+            local,
             reply,
         } => {
             let result = if route.starts_with("/v1/sync") {
@@ -215,8 +216,10 @@ fn handle_actor_request(
                 crate::host::panels_view::dispatch(app, panels, &method, &route, &body)
             } else if route == "/v1/console/studio" || route.starts_with("/v1/console/studio/") {
                 crate::host::studio_view::dispatch(app, &method, &route, &query, &body)
+            } else if route.starts_with("/v1/console/agents/") || route == "/v1/console/dirs" {
+                crate::host::fleet_view::dispatch(app, &method, &route, &query, &body, local)
             } else if route.starts_with("/v1/console/") {
-                crate::host::console::dispatch(app, &method, &route, &body)
+                crate::host::console::dispatch(app, &method, &route, &body, local)
             } else if route.starts_with("/v1/media") {
                 crate::host::media::dispatch(app, &method, &query, &body)
             } else {
@@ -577,6 +580,8 @@ pub(super) enum HostRequest {
         method: String,
         query: String,
         body: Vec<u8>,
+        /// A direct loopback browser on the host machine (see `from_this_machine`).
+        local: bool,
         reply: oneshot::Sender<Result<serde_json::Value, String>>,
     },
     Apps {

@@ -18,6 +18,7 @@ mod research_view;
 
 mod browser_sync;
 mod console;
+mod fleet_view;
 mod jobs;
 mod panels_view;
 mod sessions_view;

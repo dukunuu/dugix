@@ -940,3 +940,69 @@ async fn local_command_connectors_require_a_direct_loopback_browser() {
     assert!(text.starts_with("HTTP/1.1 400"), "{text}");
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn folder_browser_lists_subfolders_and_shells_stay_on_the_host_machine() {
+    let root = std::env::temp_dir().join(format!("dugix-dirs-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(root.join("project/.git")).unwrap();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::create_dir_all(root.join(".hidden")).unwrap();
+    std::fs::write(root.join("file.txt"), "x").unwrap();
+    let mut server = HostServer::bind(test_app(), HostConfig::new(0, "host-secret"))
+        .await
+        .unwrap();
+    let target = format!(
+        "/v1/console/dirs?path={}",
+        root.to_string_lossy().replace('/', "%2F")
+    );
+    let response = raw_request(
+        server.local_addr(),
+        request("GET", &target, Some("host-secret"), &[]),
+    )
+    .await;
+    let listing: serde_json::Value = serde_json::from_slice(response_body(&response)).unwrap();
+    let names: Vec<_> = listing["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["name"].as_str().unwrap().to_string(),
+                entry["git"] == true,
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [("notes".to_string(), false), ("project".to_string(), true)]
+    );
+
+    // A tunnel or proxy names a remote client: no shell for it.
+    let body = serde_json::json!({ "Fleet": { "action": { "Shell": { "command": "", "isolate": false, "role": null, "cwd": null } } } }).to_string();
+    let mut forwarded = request("POST", "/v1/command", Some("host-secret"), body.as_bytes());
+    let at = forwarded
+        .windows(2)
+        .position(|window| window == b"\r\n")
+        .unwrap()
+        + 2;
+    forwarded.splice(at..at, b"X-Forwarded-For: 203.0.113.9\r\n".iter().copied());
+    let response = raw_request(server.local_addr(), forwarded).await;
+    assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 403"));
+    let start = serde_json::json!({ "shell": true, "cwd": root.join("notes") }).to_string();
+    let mut forwarded = request(
+        "POST",
+        "/v1/console/agents/start",
+        Some("host-secret"),
+        start.as_bytes(),
+    );
+    let at = forwarded
+        .windows(2)
+        .position(|window| window == b"\r\n")
+        .unwrap()
+        + 2;
+    forwarded.splice(at..at, b"X-Forwarded-For: 203.0.113.9\r\n".iter().copied());
+    let response = raw_request(server.local_addr(), forwarded).await;
+    assert!(String::from_utf8_lossy(&response).contains("host machine"));
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(root);
+}

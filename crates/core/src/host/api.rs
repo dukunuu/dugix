@@ -582,11 +582,13 @@ async fn handle_api_route(
         let method = request.method.clone();
         let query = split_target(&request.target).1.to_string();
         let body = request.body.clone();
+        let local = from_this_machine(stream, request);
         let result = ask_actor(&state.requests, |reply| HostRequest::Surface {
             route,
             method,
             query,
             body,
+            local,
             reply,
         })
         .await;
@@ -745,6 +747,21 @@ async fn handle_api_route(
                     return respond_error(stream, 400, &format!("invalid command: {error}")).await;
                 }
             };
+            // A user shell is the local person's own terminal, as in the TUI.
+            if matches!(
+                command,
+                AppCommand::Fleet {
+                    action: crate::app::FleetAction::Shell { .. }
+                }
+            ) && !from_this_machine(stream, request)
+            {
+                return respond_error(
+                    stream,
+                    403,
+                    "shell terminals can only be opened from a browser on the host machine",
+                )
+                .await;
+            }
             let result = ask_actor(&state.requests, |reply| HostRequest::Command {
                 command,
                 reply,

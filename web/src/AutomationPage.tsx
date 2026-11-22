@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { defaultJobSpec, relativeTime, type ConnectorRow, type JobRow, type JobSpec } from "./console";
+import { FolderField } from "./FolderPicker";
 import { SkillsPanel, SwarmPanel, WatchesPanel } from "./Management";
 import type { Router } from "./router";
 import type { DugixStore } from "./state";
@@ -57,7 +58,7 @@ function JobsPanel(props: { store: DugixStore }) {
       <h3>{spec().kind === "research" ? "New research job" : "New agent job"}</h3>
       <div class="form-grid">
         <label>Name<input required value={spec().name} onInput={(event) => patch({ name: event.currentTarget.value })} placeholder="Nightly dependency bump" /></label>
-        <Show when={spec().kind === "research"} fallback={<label>Workspace folder<input required value={spec().root} onInput={(event) => patch({ root: event.currentTarget.value })} placeholder="/path/to/project" /></label>}><label>Topic<input required value={spec().topic ?? ""} onInput={(event) => patch({ topic: event.currentTarget.value })} placeholder="What to research" /></label></Show>
+        <Show when={spec().kind === "research"} fallback={<FolderField store={props.store} label="Workspace folder" required value={spec().root} onChange={(root) => patch({ root })} placeholder="/path/to/project" />}><label>Topic<input required value={spec().topic ?? ""} onInput={(event) => patch({ topic: event.currentTarget.value })} placeholder="What to research" /></label></Show>
         <label class="span-2">{spec().kind === "research" ? "Instructions (optional)" : "Prompt"}<textarea required={spec().kind !== "research"} value={spec().prompt} onInput={(event) => patch({ prompt: event.currentTarget.value })} placeholder={spec().kind === "research" ? "Focus, sources, format…" : "What the agent should do each run"} /></label>
         <label>Trigger<select value={spec().trigger_kind} onChange={(event) => patch({ trigger_kind: event.currentTarget.value })}><option value="manual">Manual</option><option value="interval">Every interval</option><option value="once">Once at a time</option><Show when={spec().kind === "agent"}><option value="until_done">Until done</option></Show></select></label>
         <Show when={spec().trigger_kind === "interval"}><label>Interval (minutes)<input type="number" min="1" value={spec().interval_minutes} onInput={(event) => patch({ interval_minutes: Number(event.currentTarget.value) })} /></label></Show>

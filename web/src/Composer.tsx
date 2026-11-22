@@ -4,6 +4,7 @@ import { ModelChip } from "./ModelPicker";
 import type { DugixStore } from "./state";
 import { Icon } from "./ui";
 import { newVim, vimKey, type VimMode } from "./vim";
+import { FolderPicker } from "./FolderPicker";
 
 /** Commands the browser answers itself; the host parses everything else. */
 export const webCommands: CommandEntry[] = [
@@ -31,6 +32,7 @@ export function Composer(props: {
   const vim = newVim();
   const [vimMode, setVimMode] = createSignal<VimMode>("insert");
   const vimOn = () => state.console?.keymap === "vim";
+  const [choosingRoot, setChoosingRoot] = createSignal(false);
   let fileInput!: HTMLInputElement;
   createEffect(() => { props.value; queueMicrotask(() => { if (!textarea) return; textarea.style.height = "auto"; textarea.style.height = `${Math.min(textarea.scrollHeight, 220)}px`; }); });
   const token = createMemo(() => { const match = props.value.match(/^\/([\w!-]*)$/); return match ? match[1].toLowerCase() : null; });
@@ -86,7 +88,8 @@ export function Composer(props: {
           <button class="icon-button" aria-label="Attach an image" title="Attach an image (or paste one)" disabled={props.uploading} onClick={() => fileInput.click()}><Icon name="attach" size={16} /></button>
           <input ref={fileInput} class="visually-hidden" aria-label="Attach image" type="file" accept="image/png,image/jpeg,image/webp,image/gif" disabled={props.uploading} onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) props.onAttach(file); event.currentTarget.value = ""; }} />
           <ModelChip store={props.store} />
-          <Show when={mode()}><button class="chip" classList={{ "chip-agent": mode() === "agent" }} title={mode() === "agent" ? `Agent mode in ${state.console?.workspace_root ?? "the current folder"} — tools may edit files` : "Chat mode — no file edits"} aria-label={`Mode: ${mode()}`} onClick={() => void props.store.command({ SetWorkMode: { mode: mode() === "agent" ? "Chat" : "Agent", root: mode() === "agent" ? null : state.console?.workspace_root ?? null } })}><Icon name={mode() === "agent" ? "terminal" : "chat"} size={13} /><span class="chip-text">{mode() === "agent" ? "Agent" : "Chat"}</span></button></Show>
+          <Show when={mode()}><button class="chip" classList={{ "chip-agent": mode() === "agent" }} title={mode() === "agent" ? `Agent mode in ${state.console?.workspace_root ?? "the current folder"} — tools may edit files` : "Chat mode — no file edits"} aria-label={`Mode: ${mode()}`} onClick={() => { if (mode() === "agent") void props.store.command({ SetWorkMode: { mode: "Chat", root: null } }); else setChoosingRoot(true); }}><Icon name={mode() === "agent" ? "terminal" : "chat"} size={13} /><span class="chip-text">{mode() === "agent" ? "Agent" : "Chat"}</span></button></Show>
+          <Show when={choosingRoot()}><FolderPicker store={props.store} initial={state.console?.workspace_root} title="Agent mode works in this folder" onClose={() => setChoosingRoot(false)} onPick={(root) => { setChoosingRoot(false); void props.store.command({ SetWorkMode: { mode: "Agent", root } }); }} /></Show>
           <Show when={vimOn()}><span class="chip vim-chip" classList={{ normal: vimMode() === "normal" }} title="Vim keys: Esc for normal mode, i to insert">{vimMode() === "normal" ? "NORMAL" : "INSERT"}</span></Show>
           <Show when={state.snapshot?.settings.incognito}><span class="chip chip-warn" title="Nothing is saved while incognito"><Icon name="mask" size={13} /><span class="chip-text">Incognito</span></span></Show>
         </div>

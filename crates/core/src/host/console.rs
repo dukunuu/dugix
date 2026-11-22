@@ -14,7 +14,13 @@ const KEYMAP_SETTING: &str = "keymap";
 const MOTION_SETTING: &str = "motion";
 
 /// Dispatch one `/v1/console/*` request.
-pub(super) fn dispatch(app: &mut App, method: &str, path: &str, body: &[u8]) -> Result<Value> {
+pub(super) fn dispatch(
+    app: &mut App,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    local: bool,
+) -> Result<Value> {
     match (method, path) {
         ("GET", "/v1/console/commands") => Ok(commands(app)),
         ("GET", "/v1/console/tree") => tree(app),
@@ -30,7 +36,7 @@ pub(super) fn dispatch(app: &mut App, method: &str, path: &str, body: &[u8]) -> 
         ("GET", "/v1/console/agents") => Ok(agents(app)),
         ("POST", "/v1/console/space/rename") => rename_space(app, body),
         ("POST", "/v1/console/space/delete") => delete_space(app, body),
-        ("POST", "/v1/console/run") => run(app, body),
+        ("POST", "/v1/console/run") => run(app, body, local),
         ("POST", "/v1/console/pref") => pref(app, body),
         ("POST", "/v1/console/harpoon") => harpoon(app, body),
         ("POST", "/v1/console/connector/local") => local_connector(app, body),
@@ -337,10 +343,26 @@ fn agents(app: &App) -> Value {
                 "title": agent.title, "role": agent.role, "home": agent.home.to_string_lossy(),
                 "manual": agent.manual, "state": state, "uptime_secs": agent.uptime.as_secs(),
                 "last_line": agent.last_line, "branch": agent.branch,
+                "changes": agent.changes.map(crate::fleet::Changes::label),
+                "check": agent.check.as_ref().map(|check| json!({
+                    "label": check.label(),
+                    "running": matches!(check, crate::fleet::Check::Running { .. }),
+                    "passed": matches!(check, crate::fleet::Check::Done { code: Some(0), .. }),
+                    "tail": match check { crate::fleet::Check::Done { tail, .. } => tail.clone(), crate::fleet::Check::Running { .. } => String::new() },
+                })),
             })
         })
         .collect::<Vec<_>>();
-    json!({ "agents": rows, "kinds": ["claude", "codex", "pi", "opencode", "agy"] })
+    let root = app
+        .workspace
+        .as_ref()
+        .map(|workspace| workspace.root().to_string_lossy().into_owned())
+        .or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .map(|dir| dir.to_string_lossy().into_owned())
+        });
+    json!({ "agents": rows, "kinds": ["claude", "codex", "pi", "opencode", "agy"], "default_cwd": root })
 }
 
 fn named_space(app: &App, payload: &Value) -> Result<crate::db::Space> {
@@ -404,13 +426,23 @@ fn delete_space(app: &mut App, body: &[u8]) -> Result<Value> {
 
 /// Parse a slash line exactly as the terminal does. Commands that only open a
 /// terminal popup are returned for the browser to show; the rest run here.
-fn run(app: &mut App, body: &[u8]) -> Result<Value> {
+fn run(app: &mut App, body: &[u8], local: bool) -> Result<Value> {
     let payload: Value = serde_json::from_slice(body)?;
     let line = payload["line"].as_str().unwrap_or_default().trim();
     let line = line.strip_prefix('/').unwrap_or(line);
     let command = app
         .parse_command(line)
         .map_err(|message| anyhow!(message))?;
+    if !local
+        && matches!(
+            command,
+            AppCommand::Fleet {
+                action: crate::app::FleetAction::Shell { .. }
+            }
+        )
+    {
+        bail!("shell terminals can only be opened from a browser on the host machine");
+    }
     let frontend = is_frontend(&command);
     let value = serde_json::to_value(&command)?;
     if !frontend {
