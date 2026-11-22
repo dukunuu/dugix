@@ -2060,7 +2060,7 @@ impl App {
             },
             () = tokio::time::sleep_until(self.index.next_chat_index.into()), if self.index.embed_rx.is_none() => {
                 self.start_embedding();
-                AppEvent::Status(self.index.embedding_status.clone())
+                return None;
             },
             request = async {
                 match self.approvals.rx.as_mut() {

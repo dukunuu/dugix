@@ -36,6 +36,7 @@ pub struct IndexState {
     /// Probed runtime shared with file search; never contains cloud credentials in its identity.
     pub embedding_backend: Option<crate::provider::embedding::Embedder>,
     pub embedding_status: String,
+    pub(super) last_embedding_error: Option<String>,
     pub(super) embedding_chunks: Vec<(String, String)>,
     pub(super) embedding_chat_job: Option<chats::ChatEmbedJob>,
     pub(super) next_chat_index: Instant,
@@ -54,6 +55,7 @@ impl IndexState {
             embedding_model: String::new(),
             embedding_backend: None,
             embedding_status: String::new(),
+            last_embedding_error: None,
             embedding_chunks: Vec::new(),
             embedding_chat_job: None,
             next_chat_index: Instant::now() + Duration::from_secs(5),

@@ -48,6 +48,7 @@ impl App {
         self.index.embedding_chunks.clear();
         self.index.embedding_chat_job = None;
         self.index.embedding_status.clear();
+        self.index.last_embedding_error = None;
     }
 
     fn embedding_endpoint(&self) -> &str {
@@ -116,6 +117,7 @@ impl App {
         }
         match result {
             Ok(_) => {
+                self.index.last_embedding_error = None;
                 if let Some(backend) = &self.index.embedding_backend {
                     self.index.embedding_status = backend.status();
                     if let Some(identity) = backend.identity() {
@@ -124,14 +126,19 @@ impl App {
                             .invalidate_embedding_identity(&self.active_space.id, &identity.key());
                     }
                 }
-                self.push_status(self.index.embedding_status.clone());
                 self.refresh_toolbox();
                 self.index.next_chat_index = std::time::Instant::now();
                 self.rescan_files_with(&crate::extract::ExtractConfig::load());
             }
             Err(error) => {
-                self.index.embedding_status = format!("embeddings: {error}");
-                self.push_status(self.index.embedding_status.clone());
+                let status = format!("embeddings: {error}");
+                self.index.embedding_status.clone_from(&status);
+                self.index.next_chat_index =
+                    std::time::Instant::now() + std::time::Duration::from_secs(60);
+                if self.index.last_embedding_error.as_deref() != Some(status.as_str()) {
+                    self.index.last_embedding_error = Some(status.clone());
+                    self.push_status(status);
+                }
             }
         }
     }

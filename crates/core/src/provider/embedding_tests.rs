@@ -243,7 +243,13 @@ async fn openai_compatible_probe_detects_image_support() {
     let mock = MockOpenAi::start(true).await;
     mock.embedder.prepare().await.unwrap();
     assert!(mock.embedder.supports_images());
-    assert!(mock.embedder.status().ends_with(" · images"));
+    assert_eq!(
+        mock.embedder.status(),
+        "embeddings: local · google/gemini-embedding-2 · 2d · images"
+    );
+    let backend = &mock.embedder.identity().unwrap().backend;
+    assert!(backend.starts_with("local:http://127.0.0.1:"), "{backend}");
+    assert!(!backend.contains("::"), "{backend}");
     assert_eq!(mock.embedder.identity().unwrap().dimension, 2);
     let requests = mock.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
@@ -578,4 +584,33 @@ fn positional_responses_are_accepted_but_mixed_indices_are_not() {
     );
     let mixed = json!({"data":[{"embedding":[3,0]},{"index":0,"embedding":[0,2]}]});
     assert!(indexed_vectors(&mixed, 2, Some(2)).is_err());
+}
+
+#[test]
+fn status_and_identity_use_clean_backend_labels_and_prefixes() {
+    let openrouter = Embedder::openai(
+        OpenRouter::with_key(super::super::BackendTag::OpenRouter, "sk-test".into()),
+        "text-embedding-3-small".into(),
+    );
+    assert_eq!(
+        openrouter.status(),
+        "embeddings: OpenRouter · text-embedding-3-small · 1536d · text only"
+    );
+    assert_eq!(
+        openrouter.identity().unwrap().backend,
+        "openrouter:https://openrouter.ai/api/v1"
+    );
+
+    let openai = Embedder::openai(
+        OpenRouter::openai("sk-test".into()),
+        "text-embedding-3-small".into(),
+    );
+    assert_eq!(
+        openai.status(),
+        "embeddings: OpenAI · text-embedding-3-small · 1536d · text only"
+    );
+    assert_eq!(
+        openai.identity().unwrap().backend,
+        "openai:https://api.openai.com/v1"
+    );
 }

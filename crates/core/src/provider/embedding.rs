@@ -156,10 +156,10 @@ impl Embedder {
         self.identity().map_or_else(
             || "embeddings: probing…".to_string(),
             |id| {
-                let place = if self.is_ollama() {
-                    "local"
-                } else {
-                    &id.backend
+                let place = match &self.backend {
+                    Backend::Ollama { .. } => "local",
+                    Backend::OpenAi(p) if p.backend_tag() == super::BackendTag::Local => "local",
+                    Backend::OpenAi(p) => p.backend_tag().name(),
                 };
                 let media = if self.supports_images() {
                     " · images"

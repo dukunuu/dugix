@@ -785,7 +785,7 @@ impl OpenRouter {
 
     /// Non-secret backend/endpoint component of an embedding cache identity.
     pub(super) fn embedding_backend_id(&self) -> String {
-        format!("{}:{}", self.backend_tag().key_prefix(), self.api_base())
+        format!("{}{}", self.backend_tag().wire_prefix(), self.api_base())
     }
 
     fn api_base(&self) -> &str {

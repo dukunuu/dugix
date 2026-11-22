@@ -431,3 +431,53 @@ async fn a_corrupt_image_stays_findable_by_name_and_does_not_stall_the_queue() {
         "the corrupt file never reaches the runtime as an image"
     );
 }
+
+#[tokio::test]
+async fn idle_chat_index_ticks_and_probes_do_not_spam_status_and_errors_dedup_with_backoff() {
+    let mock = MockOllama::start(false).await;
+    let mut app = app_with_key();
+    point_at(&mut app, &mock.endpoint);
+    app.index.embedding_model = "local:embeddinggemma-2:270m".to_string();
+    let embedder = app.file_embedder().unwrap();
+    embedder.prepare().await.unwrap();
+    app.index.embedding_backend = Some(embedder);
+    while app.pop_pending_event().is_some() {}
+
+    // Due `next_chat_index` while idle advances the timer without emitting `AppEvent::Status`.
+    let due = std::time::Instant::now();
+    app.index.next_chat_index = due;
+    let timed_out = tokio::time::timeout(Duration::from_millis(200), app.next_event())
+        .await
+        .is_err();
+    assert!(timed_out, "idle chat index tick must not emit AppEvent");
+    assert!(app.index.next_chat_index > due);
+    assert_eq!(app.last_status(), "");
+
+    // Successful probe updates `embedding_status` for `/files` without pushing a status bar notice.
+    app.on_embedding_probe(Ok(Vec::new()));
+    assert_eq!(
+        app.index.embedding_status,
+        "embeddings: local · embeddinggemma-2:270m · 768d · text only"
+    );
+    assert_eq!(app.last_status(), "");
+
+    // Repeated identical probe errors back off and only push once until changed or reset.
+    let before_err = std::time::Instant::now();
+    app.on_embedding_probe(Err("endpoint down".into()));
+    assert_eq!(app.index.embedding_status, "embeddings: endpoint down");
+    assert!(
+        app.index.next_chat_index >= before_err + Duration::from_secs(30),
+        "probe error should back off next_chat_index"
+    );
+    assert_eq!(app.last_status(), "embeddings: endpoint down");
+
+    app.on_embedding_probe(Err("endpoint down".into()));
+    assert_eq!(app.last_status(), "");
+
+    app.on_embedding_probe(Err("unauthorized".into()));
+    assert_eq!(app.last_status(), "embeddings: unauthorized");
+
+    app.reset_embedding_backend();
+    app.on_embedding_probe(Err("unauthorized".into()));
+    assert_eq!(app.last_status(), "embeddings: unauthorized");
+}
