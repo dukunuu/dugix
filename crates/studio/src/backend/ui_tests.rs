@@ -79,7 +79,12 @@ fn every_doc_module_is_embedded_and_every_import_resolves() {
     assert!(seen >= 12, "the doc UI has its modules and stylesheet");
     // The mount point must stay out of the presentation markup the HTML export embeds.
     let (_, index) = embedded("/index.html").unwrap();
-    assert!(index.contains("href=\"/doc/doc.css\""));
+    assert!(index.contains("href=\"doc/doc.css\""));
+    // Relative links: the page also runs under a browser path (`/studio/<id>/`).
+    assert!(
+        !index.contains("href=\"/") && !index.contains("src=\"/"),
+        "no root-relative links"
+    );
     assert!(
         index.find("id=\"doc-app\"").unwrap() < index.find("id=\"presentation\"").unwrap(),
         "the doc mount stays out of the exported presentation"
@@ -239,7 +244,7 @@ fn every_sheet_module_is_embedded_and_every_import_resolves() {
         );
     }
     let (_, index) = embedded("/index.html").unwrap();
-    assert!(index.contains("href=\"/sheet/sheet.css\""));
+    assert!(index.contains("href=\"sheet/sheet.css\""));
     assert!(
         index.find("id=\"sheet-app\"").unwrap() < index.find("id=\"presentation\"").unwrap(),
         "the sheet mount stays out of the exported presentation"

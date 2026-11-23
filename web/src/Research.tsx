@@ -1,52 +1,72 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import type { Router } from "./router";
 import type { DugixStore } from "./state";
-import type { Citation, Gate, PlanQuestion, ResearchEvent, ResearchSnapshot, ResearchStage } from "./types";
+import type { Citation, Gate, ResearchSnapshot } from "./types";
+import { mergeResearch, researchSteps, type Step } from "./research-model";
 import { markdown } from "./markdown";
+import { IconButton } from "./kit";
+import { Icon } from "./ui";
 
-/** Full research workspace: reconnectable stages, gates, steering and report sources. */
-export function ResearchPage(props: { store: DugixStore; sessionId: string | null }) {
+const examples = [
+  "Compare the leading vector databases for a small team",
+  "What changed in EU AI regulation this year?",
+  "How close are solid-state batteries to mass production?",
+];
+
+/** Deep research: start a run, follow its stages, answer its questions, read the cited report. */
+export function ResearchPage(props: { store: DugixStore; router: Router; sessionId: string | null }) {
   const state = props.store.state;
   const [steer, setSteer] = createSignal("");
   const [topic, setTopic] = createSignal("");
+  const [gated, setGated] = createSignal(true);
+  const [fresh, setFresh] = createSignal(false);
   const [citations, setCitations] = createSignal<Citation[]>([]);
-  const [loading, setLoading] = createSignal(false);
   const [loaded, setLoaded] = createSignal<ResearchSnapshot>();
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
+  const [copied, setCopied] = createSignal(false);
   let generation = 0;
   const session = createMemo(() => loaded() ?? (props.sessionId ? state.snapshot?.research?.[props.sessionId] : undefined));
   const live = createMemo(() => props.sessionId ? state.researchBySession[props.sessionId] : undefined);
   const projection = createMemo(() => mergeResearch(session(), loaded() ? undefined : live()?.update, props.sessionId ?? ""));
+  const report = createMemo(() => projection().report);
+  const sources = createMemo(() => citations().length ? citations() : projection().citations);
+  const hasRun = createMemo(() => projection().running || projection().stages.length > 0 || Boolean(report()) || Boolean(projection().gate));
+  const steps = createMemo(() => researchSteps(projection().stages, Boolean(report()) && !projection().running));
+  const status = createMemo(() => projection().running ? projection().gate ? "waiting" : "running" : report() ? "done" : "stopped");
+  const past = createMemo(() => {
+    const space = state.tree.find((entry) => entry.active);
+    return (space?.sessions ?? []).filter((entry) => entry.kind === "research").slice(0, 8);
+  });
 
-  async function loadSources(id: string) {
-    setLoading(true);
-    try {
-      const response = await props.store.api.request<{ citations: Citation[] }>(`/v1/research/${encodeURIComponent(id)}/citations`);
-      setCitations(response.citations);
-    } catch {
-      // Older hosts expose sources through the snapshot only.
-      setCitations(session()?.citations ?? []);
-    } finally { setLoading(false); }
-  }
   createEffect(() => {
     const id = props.sessionId;
     const current = ++generation;
-    setLoaded(undefined); setCitations([]); setError("");
+    setLoaded(undefined); setCitations([]); setError(""); setFresh(false);
     if (!id) return;
     let pending = false;
+    let ticks = 0;
     const refresh = async () => {
-      if (pending) return;
+      // Every second until a run is seen and while it is live; every fifth tick once it has settled.
+      if (pending || (ticks++ % 5 !== 0 && hasRun() && !projection().running)) return;
       pending = true;
       try {
         const result = await props.store.api.research(id);
-        if (current === generation) { setLoaded(result); setCitations(result.citations); }
-      } catch (error) { if (current === generation) setError(String(error)); }
+        if (current === generation) { setLoaded(result); if (result.citations.length) setCitations(result.citations); setError(""); }
+      } catch (reason) { if (current === generation && hasRun()) setError(String(reason)); }
       finally { pending = false; }
     };
     void refresh();
     const timer = window.setInterval(() => void refresh(), 1000);
     onCleanup(() => { generation++; window.clearInterval(timer); });
   });
+
+  async function loadSources() {
+    const id = props.sessionId; if (!id) return;
+    try { setCitations((await props.store.api.request<{ citations: Citation[] }>(`/v1/research/${encodeURIComponent(id)}/citations`)).citations); }
+    catch { setCitations(session()?.citations ?? []); }
+  }
+  createEffect(() => { if (report() && props.sessionId) void loadSources(); });
 
   async function action(name: string, payload: unknown) {
     if (!props.sessionId) return false;
@@ -58,80 +78,141 @@ export function ResearchPage(props: { store: DugixStore; sessionId: string | nul
       if (current === generation) setLoaded(await props.store.api.research(id));
       await props.store.refresh();
       return true;
-    } catch (error) { if (current === generation) setError(String(error)); return false; }
+    } catch (reason) { if (current === generation) setError(String(reason)); return false; }
     finally { setBusy(false); }
   }
-
-  async function sendSteer(event: SubmitEvent) {
-    event.preventDefault();
-    const text = steer().trim();
-    if (!text) return;
-    if (await action("steer", { text })) setSteer("");
-  }
-  async function start(event: SubmitEvent) {
-    event.preventDefault();
+  async function start(event?: SubmitEvent) {
+    event?.preventDefault();
     const value = topic().trim();
     if (!value) return;
     setBusy(true); setError("");
     try {
-    if (props.sessionId) {
-      await props.store.api.request(`/v1/research/${encodeURIComponent(props.sessionId)}/start`, { method: "POST", body: JSON.stringify({ topic: value, gated: true }) });
+      await props.store.api.request("/v1/research/start", { method: "POST", body: JSON.stringify({ space_id: state.snapshot?.active_space_id, topic: value, gated: gated() }) });
       await props.store.refresh();
-    } else {
-      await props.store.api.request("/v1/research/start", { method: "POST", body: JSON.stringify({ space_id: props.store.state.snapshot?.active_space_id, topic: value, gated: true }) });
-      await props.store.refresh();
-    }
-    setTopic("");
-    } catch (error) { setError(String(error)); }
+      setTopic(""); setFresh(false);
+    } catch (reason) { setError(String(reason)); }
     finally { setBusy(false); }
   }
-  async function answer(text: string) {
-    return action("answer", { text });
+  async function sendSteer(event: SubmitEvent) {
+    event.preventDefault();
+    const text = steer().trim();
+    if (text && await action("steer", { text })) setSteer("");
   }
-  const report = createMemo(() => projection().report);
+  async function copyReport() {
+    try { await navigator.clipboard.writeText(report() ?? ""); setCopied(true); window.setTimeout(() => setCopied(false), 1400); }
+    catch { setError("Clipboard unavailable. Export the report instead."); }
+  }
   function exportReport() {
-    const sources = projection().citations.map((citation, index) => `${index + 1}. ${citation.title} — ${citation.url}`).join("\n");
-    const value = `${report() ?? ""}${sources ? `\n\n## Sources\n\n${sources}\n` : ""}`;
+    const list = sources().map((citation, index) => `${index + 1}. ${citation.title || citation.url} — ${citation.url}`).join("\n");
+    const value = `${report() ?? ""}${list ? `\n\n## Sources\n\n${list}\n` : ""}`;
     const url = URL.createObjectURL(new Blob([value], { type: "text/markdown;charset=utf-8" }));
     const link = document.createElement("a"); link.href = url; link.download = `research-${props.sessionId ?? "report"}.md`; link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+
   return <section class="workspace-page research-page">
-    <header class="workspace-heading"><div><p class="eyebrow">RESEARCH ACTIVITY</p><h1>{projection().topic || "Research"}</h1></div><Show when={projection().running}><span class="pulse-label">● LIVE</span></Show></header>
     <Show when={error()}><p class="error-banner" role="alert">{error()}</p></Show>
-    <Show when={projection().running}><button disabled={busy()} onClick={() => void action("stop", {})}>Stop research</button></Show>
-    <Show when={projection().stages.length > 0} fallback={<p class="muted">No research activity for this session yet.</p>}>
-      <div class="research-stages" aria-live="polite"><For each={projection().stages}>{(stage) => <article class="research-stage"><span class="stage-marker">{stage.label === "done" ? "✓" : "•"}</span><div><strong>{stage.label}</strong><p>{stage.detail}</p></div></article>}</For></div>
+    <Show when={hasRun() && !fresh()} fallback={
+      <div class="research-start">
+        <div class="research-hero">
+          <span class="research-glyph"><Icon name="research" size={24} /></span>
+          <h1>Deep research</h1>
+          <p>Dugix maps the topic, plans an approach, reads sources in parallel, checks every citation, and writes you a report.</p>
+        </div>
+        <form class="research-ask" onSubmit={(event) => void start(event)}>
+          <label class="visually-hidden" for="research-topic">Start research</label>
+          <textarea id="research-topic" rows="2" value={topic()} placeholder="What should Dugix research?" onInput={(event) => setTopic(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); void start(); } }} />
+          <div class="research-ask-bar">
+            <label class="research-option"><input type="checkbox" role="switch" class="switch" checked={gated()} onChange={(event) => setGated(event.currentTarget.checked)} /><span>Let me approve the plan first</span></label>
+            <button class="primary" type="submit" disabled={busy() || !topic().trim()}><Show when={busy()} fallback="Start">Starting…</Show></button>
+          </div>
+        </form>
+        <div class="suggestions research-examples"><For each={examples}>{(example, index) => <button type="button" style={{ "animation-delay": `${index() * 40}ms` }} onClick={() => setTopic(example)}>{example}</button>}</For></div>
+        <Show when={past().length}><div class="research-past"><h2 class="section-title">Recent research</h2>
+          <For each={past()}>{(entry) => <button class="research-past-row" onClick={() => void props.store.openSession(state.tree.find((space) => space.active)!.id, entry.id)}><Icon name="research" size={15} /><span>{entry.title || "Untitled research"}</span><Icon name="chevron" size={14} class="row-caret" /></button>}</For>
+        </div></Show>
+        <Show when={fresh()}><button class="link-button research-back" onClick={() => setFresh(false)}>Back to {projection().topic || "the current research"}</button></Show>
+      </div>
+    }>
+      <header class="research-head">
+        <div class="research-title">
+          <span class={`research-status ${status()}`} role="status">
+            <Show when={status() === "running"}><span class="spinner" /></Show>
+            {status() === "running" ? "Researching" : status() === "waiting" ? "Waiting for you" : status() === "done" ? "Complete" : "Stopped"}
+          </span>
+          <h1>{projection().topic || "Research"}</h1>
+        </div>
+        <div class="page-actions">
+          <Show when={projection().running}><button disabled={busy()} onClick={() => void action("stop", {})}><Icon name="stop" size={12} filled />Stop research</button></Show>
+          <IconButton label="Open the conversation" tip="Open in chat" icon="chat" onClick={() => props.router.go("chat")} />
+          <IconButton label="New research" icon="plus" onClick={() => { setTopic(""); setFresh(true); }} />
+        </div>
+      </header>
+
+      <Show when={projection().gate}>{(gate) => <GatePanel gate={gate()} questions={projection().questions} busy={busy()} onAnswer={(text) => action("answer", { text })} />}</Show>
+
+      <Show when={report()}>{(value) => <article class="research-report">
+        <div class="report-bar"><span class="eyebrow">Report</span><div class="report-tools">
+          <IconButton label={copied() ? "Copied" : "Copy report"} icon={copied() ? "check" : "copy"} onClick={() => void copyReport()} />
+          <button class="report-export" onClick={exportReport}><Icon name="files" size={14} />Export markdown</button>
+        </div></div>
+        <div class="markdown report-body" innerHTML={markdown(value())} />
+      </article>}</Show>
+
+      <Show when={sources().length}><section class="research-sources" aria-label="Sources"><h2 class="section-title">Sources <span class="count">{sources().length}</span></h2>
+        <div class="source-grid"><For each={sources()}>{(citation, index) => <a class="source-card" href={citation.url} target="_blank" rel="noreferrer" style={{ "animation-delay": `${Math.min(index(), 12) * 25}ms` }}>
+          <span class="source-index">{index() + 1}</span>
+          <span class="source-text"><strong>{citation.title || hostOf(citation.url)}</strong><small>{hostOf(citation.url)}</small></span>
+          <Icon name="external" size={13} class="source-out" />
+        </a>}</For></div>
+      </section></Show>
+
+      <Show when={projection().running || !report()} fallback={<details class="research-activity"><summary><Icon name="chevron" size={13} class="activity-caret" />How Dugix researched this</summary><Stepper steps={steps()} /></details>}>
+        <section class="research-progress" aria-label="Progress" aria-live="polite"><Stepper steps={steps()} waiting={Boolean(projection().gate)} /></section>
+      </Show>
+
+      <Show when={projection().running}>
+        <form class="research-steer" onSubmit={(event) => void sendSteer(event)}>
+          <label class="visually-hidden" for="research-steer">Steer this research</label>
+          <Icon name="sparkle" size={15} />
+          <input id="research-steer" value={steer()} onInput={(event) => setSteer(event.currentTarget.value)} placeholder="Steer it: “also look at…”, “skip vendor blogs”…" />
+          <button class="primary" disabled={busy() || !steer().trim()}>Queue steer</button>
+        </form>
+        <Show when={projection().steers.length}><div class="steer-chips" aria-label="Queued steering"><For each={projection().steers}>{(text) => <span class="badge muted">{text}</span>}</For></div></Show>
+      </Show>
     </Show>
-    <Show when={!projection().running}><form class="steer-form" onSubmit={start}><label for="research-topic">Start research</label><div><input id="research-topic" value={topic()} onInput={(event) => setTopic(event.currentTarget.value)} placeholder="Research topic…" /><button disabled={busy() || !topic().trim()}>Start</button></div></form></Show>
-    <Show when={projection().gate}>{(gate) => <GatePanel gate={gate()} questions={projection().questions} onAnswer={answer} />}</Show>
-    <form class="steer-form" onSubmit={sendSteer}><label for="research-steer">Steer this research</label><div><input id="research-steer" value={steer()} onInput={(event) => setSteer(event.currentTarget.value)} placeholder="Look into another angle…" disabled={!projection().running} /><button disabled={busy() || !projection().running || !steer().trim()}>Queue steer</button></div></form>
-    <Show when={projection().steers.length}><h2>Queued steering</h2><For each={projection().steers}>{(text) => <p>{text}</p>}</For></Show>
-    <Show when={report()}>{(value) => <article class="research-report"><div class="report-actions"><h2>Final report</h2><button onClick={() => void copyText(value()).catch(() => setError("Clipboard unavailable. Export the report instead."))}>Copy report</button><button onClick={exportReport}>Export markdown</button></div><div class="markdown" innerHTML={markdown(value())} /></article>}</Show>
-    <section class="research-citations"><div class="report-actions"><h2>Sources</h2><button onClick={() => props.sessionId && void loadSources(props.sessionId)} disabled={loading()}>{loading() ? "Loading…" : "Refresh"}</button></div><For each={citations().length ? citations() : projection().citations} fallback={<p class="muted">Sources appear as the report is verified.</p>}>{(citation, index) => <a class="citation-row" href={citation.url} target="_blank" rel="noreferrer"><span>[{index() + 1}]</span><span><strong>{citation.title || citation.url}</strong><small>{citation.url}</small></span>↗</a>}</For></section>
   </section>;
 }
 
-function GatePanel(props: { gate: Gate; questions: string[]; onAnswer: (text: string) => Promise<boolean> }) {
+function Stepper(props: { steps: Step[]; waiting?: boolean }) {
+  return <ol class="stepper">
+    <For each={props.steps}>{(step) => <li class={`step ${step.state}`} classList={{ waiting: props.waiting && step.state === "active" }}>
+      <span class="step-dot" aria-hidden="true"><Show when={step.state === "done"}><Icon name="check" size={12} /></Show><Show when={step.state === "error"}><Icon name="close" size={11} /></Show></span>
+      <div class="step-body">
+        <div class="step-line"><strong>{step.label}</strong><Show when={step.progress}>{(progress) => <span class="step-count">{progress().done}/{progress().total}</span>}</Show></div>
+        <p>{step.entries.at(-1)?.detail || step.hint}</p>
+        <Show when={step.progress}>{(progress) => <div class="meter"><span style={{ width: `${(progress().done / Math.max(1, progress().total)) * 100}%` }} /></div>}</Show>
+        <Show when={step.entries.length > 1 && step.state !== "pending"}><details class="step-more"><summary>{step.entries.length} updates</summary><ul><For each={step.entries}>{(entry) => <li classList={{ [entry.state]: true }}><span>{entry.label}</span>{entry.detail}</li>}</For></ul></details></Show>
+      </div>
+    </li>}</For>
+  </ol>;
+}
+
+function GatePanel(props: { gate: Gate; questions: string[]; busy: boolean; onAnswer: (text: string) => Promise<boolean> }) {
   const [answer, setAnswer] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
   const phase = Object.keys(props.gate.phase)[0] ?? "Clarify";
   const plan = "Approve" in props.gate.phase;
-  return <article class="research-gate"><p class="eyebrow">{plan ? "PLAN APPROVAL" : "CLARIFYING QUESTIONS"}</p><Show when={props.questions.length}><For each={props.questions}>{(question) => <p>{question}</p>}</For></Show><textarea aria-label={`${phase} response`} value={answer()} onInput={(event) => setAnswer(event.currentTarget.value)} placeholder={plan ? "Approve, or describe changes…" : "Answer the questions…"} /><button disabled={busy()} onClick={async () => { setBusy(true); if (await props.onAnswer(answer())) setAnswer(""); setBusy(false); }}>Send response</button></article>;
+  const send = async (text: string) => { if (await props.onAnswer(text)) setAnswer(""); };
+  return <article class="research-gate" aria-label={plan ? "Approve the research plan" : "Questions before research"}>
+    <div class="gate-head"><Icon name={plan ? "check" : "help"} size={16} /><div><h2>{plan ? "Review the plan" : "A few questions first"}</h2><p>{plan ? "Approve it to start searching, or say what to change." : "Your answers shape what Dugix looks for."}</p></div></div>
+    <Show when={props.questions.length}><ol class="gate-questions"><For each={props.questions}>{(question) => <li>{question}</li>}</For></ol></Show>
+    <textarea aria-label={`${phase} response`} value={answer()} onInput={(event) => setAnswer(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && answer().trim()) void send(answer()); }} placeholder={plan ? "Optional: what should change?" : "Answer in your own words…"} />
+    <div class="gate-actions">
+      <Show when={plan}><button class="primary" disabled={props.busy} onClick={() => void send(answer().trim() || "approve")}>{answer().trim() ? "Send changes" : "Approve plan"}</button></Show>
+      <Show when={!plan}><button class="primary" disabled={props.busy || !answer().trim()} onClick={() => void send(answer())}>Send response</button></Show>
+    </div>
+  </article>;
 }
 
-export function mergeResearch(snapshot: ResearchSnapshot | undefined, event: ResearchEvent | undefined, sessionId: string): { topic: string; stages: ResearchStage[]; gate: Gate | null; steers: string[]; report: string | null; citations: Citation[]; running: boolean; questions: string[] } {
-  const base = snapshot ?? { session_id: sessionId, topic: "", stages: [], gate: null, steers: [], report: null, citations: [], running: false };
-  if (!event) return { ...base, questions: base.gate?.questions ?? [] };
-  if ("Stage" in event) {
-    const next = [...base.stages]; const value = event.Stage; const index = next.findIndex((stage) => stage.label === value.label);
-    if (index >= 0) next[index] = { ...next[index], detail: value.detail }; else next.push(value);
-    return { ...base, stages: next, running: true, questions: [] };
-  }
-  if ("SurveyReady" in event) return { ...base, gate: { session_id: sessionId, phase: { Clarify: { round: event.SurveyReady.round } } }, running: true, questions: event.SurveyReady.questions };
-  if ("PlanReady" in event) return { ...base, gate: { session_id: sessionId, phase: { Approve: { rework: event.PlanReady.rework } } }, running: true, questions: event.PlanReady.questions.map((question: PlanQuestion) => question.question) };
-  if ("Done" in event) return { ...base, gate: null, report: typeof event.Done === "string" ? event.Done : base.report, running: false, questions: [] };
-  return { ...base, questions: base.gate?.questions ?? [] };
-}
+function hostOf(url: string) { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return url; } }
 
-async function copyText(text: string) { await navigator.clipboard?.writeText(text); }

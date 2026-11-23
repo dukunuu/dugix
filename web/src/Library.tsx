@@ -8,32 +8,40 @@ import type { UsageEntry } from "./types";
 import { Badge, Empty, Icon, PageHeader, Tabs, type TabItem } from "./ui";
 import { PinnedPanels, StudioView } from "./Studio";
 
-export type ToolTab = "files" | "apps" | "library" | "usage" | "harness";
-const tabs: TabItem<ToolTab>[] = [
+export type LibraryTab = "files" | "apps" | "documents";
+const tabs: TabItem<LibraryTab>[] = [
   { id: "files", label: "Files", icon: "files", hint: "Documents, images, videos and scripts in this space" },
   { id: "apps", label: "Apps", icon: "apps", hint: "Mini-apps Dugix built in this space" },
-  { id: "library", label: "Library", icon: "library", hint: "Decks, docs and sheets" },
-  { id: "usage", label: "Usage", icon: "usage", hint: "Tokens, cache and cost" },
-  { id: "harness", label: "Harness", icon: "harness", hint: "Where tools failed this week" },
+  { id: "documents", label: "Documents", icon: "library", hint: "Decks, docs and sheets" },
 ];
 
-export function ToolsPage(props: { store: DugixStore; router: Router; tab: string | undefined; item?: string; onAttach: (markdown: string) => void; onDiscuss: (text: string) => void }) {
-  const tab = createMemo<ToolTab>(() => tabs.some((item) => item.id === props.tab) ? props.tab as ToolTab : "files");
-  return <section class="workspace-page tools-page">
-    <PageHeader eyebrow={`TOOLS · ${props.store.state.snapshot?.active_space_name ?? ""}`.toUpperCase()} title={tabs.find((item) => item.id === tab())!.label} subtitle={tabs.find((item) => item.id === tab())!.hint} />
-    <Tabs label="Tools" items={tabs} value={tab()} onChange={(value) => props.router.go("tools", value)} />
+/** Everything you and Dugix made in the open space: files, mini-apps, and documents. */
+export function LibraryPage(props: { store: DugixStore; router: Router; tab: string | undefined; item?: string; onAttach: (markdown: string) => void; onDiscuss: (text: string) => void; onStudio: (path?: string) => void }) {
+  const tab = createMemo<LibraryTab>(() => tabs.some((item) => item.id === props.tab) ? props.tab as LibraryTab : "files");
+  return <section class="workspace-page library-page">
+    <PageHeader eyebrow={props.store.state.snapshot?.active_space_name ?? ""} title={tabs.find((item) => item.id === tab())!.label} subtitle={tabs.find((item) => item.id === tab())!.hint} />
+    <Tabs label="Library" items={tabs} value={tab()} onChange={(value) => props.router.go("library", value)} />
     <div class="tab-body">
       <Show when={tab() === "files"}><MediaPage store={props.store} onAttach={props.onAttach} /></Show>
       <Show when={tab() === "apps"}><PinnedPanels store={props.store} /><AppsPage store={props.store} /></Show>
-      <Show when={tab() === "library" && !props.item}><LibraryPanel store={props.store} router={props.router} onDiscuss={props.onDiscuss} /></Show>
-      <Show when={tab() === "library" && props.item}><StudioView store={props.store} router={props.router} path={props.item!} onDiscuss={props.onDiscuss} /></Show>
-      <Show when={tab() === "usage"}><UsagePanel store={props.store} /></Show>
-      <Show when={tab() === "harness"}><HarnessPanel store={props.store} router={props.router} /></Show>
+      <Show when={tab() === "documents" && !props.item}><LibraryPanel store={props.store} router={props.router} onDiscuss={props.onDiscuss} onStudio={props.onStudio} /></Show>
+      <Show when={tab() === "documents" && props.item}><StudioView store={props.store} router={props.router} path={props.item!} onDiscuss={props.onDiscuss} /></Show>
     </div>
   </section>;
 }
 
-function LibraryPanel(props: { store: DugixStore; router: Router; onDiscuss: (text: string) => void }) {
+/** Spend and reliability: tokens, cache and cost, then where tools failed this week. */
+export function UsagePage(props: { store: DugixStore; router: Router; section?: string }) {
+  let health!: HTMLDivElement;
+  createEffect(() => { if (props.section === "health") queueMicrotask(() => health?.scrollIntoView({ block: "start" })); });
+  return <section class="workspace-page usage-page">
+    <PageHeader eyebrow="All spaces" title="Usage" subtitle="Tokens, cache hits and cost by model." />
+    <UsagePanel store={props.store} />
+    <div ref={health} class="usage-health"><h2 class="section-title">Tool health</h2><p class="muted small">Tool calls that failed in the last seven days.</p><HarnessPanel store={props.store} router={props.router} /></div>
+  </section>;
+}
+
+function LibraryPanel(props: { store: DugixStore; router: Router; onDiscuss: (text: string) => void; onStudio: (path?: string) => void }) {
   const [entries, setEntries] = createSignal<LibraryEntry[]>();
   const [kind, setKind] = createSignal("all");
   const [error, setError] = createSignal("");
@@ -53,7 +61,7 @@ function LibraryPanel(props: { store: DugixStore; router: Router; onDiscuss: (te
         <strong>{entry.title}</strong>
         <small>{entry.count} {unit(entry)}{entry.count === 1 ? "" : "s"} · {relativeTime(entry.modified)}<Show when={entry.design}> · {entry.design}</Show></small>
         <code>{entry.path}</code>
-        <div class="card-actions"><button class="primary" onClick={() => props.router.go("tools", "library", entry.path)}>Open in studio</button><button onClick={() => props.onDiscuss(`Open ${entry.path} and `)}>Edit in chat</button></div>
+        <div class="card-actions"><button class="primary" onClick={() => props.onStudio(entry.path)}>Open in studio</button><button onClick={() => props.onDiscuss(`Open ${entry.path} and `)}>Edit in chat</button></div>
       </article>}</For>
     </div>
   </div>;

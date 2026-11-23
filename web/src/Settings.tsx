@@ -38,15 +38,21 @@ const groups: Group[] = [
     { key: "blocked_domains", label: "Blocked domains", type: "textarea", hint: "One domain per line, for this space" },
   ] },
 ];
-const sections: { id: string; name: string; icon: IconName }[] = [
-  ...groups.map(({ id, name, icon }) => ({ id, name, icon })),
-  { id: "appearance", name: "Appearance", icon: "sun" },
-  { id: "privacy", name: "Privacy", icon: "mask" },
+/** Everyday settings first; the knobs only power users touch sit under Advanced. */
+const sections: { id: string; name: string; icon: IconName; heading?: string }[] = [
+  { id: "appearance", name: "Appearance", icon: "sun", heading: "General" },
+  { id: "general", name: "Conversation", icon: "chat" },
   { id: "providers", name: "Providers", icon: "plug" },
-  { id: "prompt", name: "System prompt", icon: "edit" },
+  { id: "privacy", name: "Privacy", icon: "mask" },
   { id: "sync", name: "Sync and devices", icon: "globe" },
+  { id: "generation", name: "Generation", icon: "sparkle", heading: "Advanced" },
+  { id: "models", name: "Models and media", icon: "brain" },
+  { id: "search", name: "Search", icon: "globe" },
+  { id: "prompt", name: "System prompt", icon: "edit" },
   { id: "keys", name: "Keys and commands", icon: "keyboard" },
 ];
+const basicGroups = groups.filter((group) => group.id === "general");
+const advancedGroups = groups.filter((group) => group.id !== "general");
 
 export function SettingsPage(props: { store: DugixStore; router?: Router; section?: string; theme?: string; setTheme?: (value: string) => void }) {
   const [values, setValues] = createSignal<Record<string, string>>({});
@@ -95,7 +101,7 @@ export function SettingsPage(props: { store: DugixStore; router?: Router; sectio
     finally { if (current === generation) setBusy(false); }
   }
   function jump(id: string) {
-    document.getElementById(`settings-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const target = document.getElementById(`settings-${id}`); if (target && scroller) scroller.scrollTo({ top: target.offsetTop - 8, behavior: "smooth" });
   }
   createEffect(() => { const id = props.section; if (id && loaded()) queueMicrotask(() => document.getElementById(`settings-${id}`)?.scrollIntoView({ block: "start" })); });
   function spy() {
@@ -107,43 +113,44 @@ export function SettingsPage(props: { store: DugixStore; router?: Router; sectio
     if (current) setVisible(current.replace("settings-", ""));
   }
   const state = () => props.store.state.console;
-  const shown = (group: Group) => group.fields.filter((field) => present().has(field.key) || !["reply_style", "cache_lifetime", "cache_long_openai", "remote_images"].includes(field.key));
-  return <div class="settings-layout">
-    <nav class="settings-nav" aria-label="Settings sections"><p class="eyebrow">SETTINGS</p><For each={sections}>{(section) => <button classList={{ selected: visible() === section.id }} onClick={() => jump(section.id)}><Icon name={section.icon} size={15} /><span>{section.name}</span></button>}</For></nav>
-    <div class="workspace-page settings-page" ref={scroller} onScroll={spy}>
-      <header class="page-header"><div><p class="eyebrow">PREFERENCES</p><h1>Settings</h1><p class="muted">Most settings apply to every space; blocked domains belong to <strong>{props.store.state.snapshot?.active_space_name}</strong>.</p></div></header>
-      <Show when={error()}><p role="alert" class="error-banner">{error()}</p></Show>
-      <Show when={loaded()} fallback={<p class="muted">Loading settings…</p>}>
-        <datalist id="settings-models"><For each={models()}>{(model) => <option value={model.id}>{model.name}</option>}</For></datalist>
-        <For each={groups}>{(group) => <section class="settings-section" id={`settings-${group.id}`}><div class="section-head"><Icon name={group.icon} size={16} /><div><h2>{group.name}</h2><p class="muted small">{group.blurb}</p></div></div>
+  const renderGroups = (list: Group[]) => <Show when={loaded()} fallback={<div class="skeleton-list" aria-label="Loading settings"><span /><span /><span /></div>}><For each={list}>{(group) => <section class="settings-section" id={`settings-${group.id}`}><div class="section-head"><Icon name={group.icon} size={16} /><div><h2>{group.name}</h2><p class="muted small">{group.blurb}</p></div></div>
           <fieldset disabled={busy()} class="settings-grid"><For each={shown(group)}>{(field) => <Show when={field.type === "checkbox"} fallback={<label class="field">{field.label}
             <Show when={field.options} fallback={<Show when={field.type === "textarea"} fallback={<input type={field.type ?? "text"} step="any" list={field.key.endsWith("_model") ? "settings-models" : undefined} autocomplete={field.type === "password" ? "new-password" : "off"} value={values()[field.key] ?? ""} onInput={(event) => setValues((previous) => ({ ...previous, [field.key]: event.currentTarget.value }))} />}><textarea value={values()[field.key] ?? ""} onInput={(event) => setValues((previous) => ({ ...previous, [field.key]: event.currentTarget.value }))} /></Show>}><select value={values()[field.key]} onChange={(event) => setValues((previous) => ({ ...previous, [field.key]: event.currentTarget.value }))}><For each={field.options}>{(option) => <option>{option}</option>}</For></select></Show>
             <Show when={field.hint}><small class="muted">{field.hint}</small></Show></label>}>
-            <label class="field switch-field"><span>{field.label}</span><input type="checkbox" class="switch" checked={values()[field.key] === "1"} onChange={(event) => setValues((previous) => ({ ...previous, [field.key]: event.currentTarget.checked ? "1" : "0" }))} /></label>
+            <label class="field switch-field"><span>{field.label}</span><input type="checkbox" role="switch" class="switch" checked={values()[field.key] === "1"} onChange={(event) => setValues((previous) => ({ ...previous, [field.key]: event.currentTarget.checked ? "1" : "0" }))} /></label>
           </Show>}</For></fieldset>
-        </section>}</For>
-      </Show>
+        </section>}</For></Show>;
+  const shown = (group: Group) => group.fields.filter((field) => present().has(field.key) || !["reply_style", "cache_lifetime", "cache_long_openai", "remote_images"].includes(field.key));
+  return <div class="settings-layout">
+    <nav class="settings-nav" aria-label="Settings sections"><For each={sections}>{(section) => <><Show when={section.heading}><p class="nav-heading">{section.heading}</p></Show><button classList={{ selected: visible() === section.id }} onClick={() => jump(section.id)}><Icon name={section.icon} size={15} /><span>{section.name}</span></button></>}</For></nav>
+    <div class="workspace-page settings-page" ref={scroller} onScroll={spy}>
+      <p class="muted small settings-note">Most settings apply to every space; blocked domains belong to <strong>{props.store.state.snapshot?.active_space_name}</strong>.</p>
+      <Show when={error()}><p role="alert" class="error-banner">{error()}</p></Show>
+      <datalist id="settings-models"><For each={models()}>{(model) => <option value={model.id}>{model.name}</option>}</For></datalist>
       <section class="settings-section" id="settings-appearance"><div class="section-head"><Icon name="sun" size={16} /><div><h2>Appearance</h2><p class="muted small">Theme is stored in this browser; vim keys and motion follow the host.</p></div></div>
         <div class="segmented" role="group" aria-label="Theme"><For each={["system", "dark", "light"]}>{(value) => <button classList={{ selected: (props.theme ?? "system") === value }} onClick={() => props.setTheme?.(value)}>{value[0].toUpperCase() + value.slice(1)}</button>}</For></div>
         <Show when={state()}><div class="settings-grid">
-          <label class="field switch-field"><span>Vim keys in text inputs<small class="muted">Shared with the terminal's /vim.</small></span><input type="checkbox" class="switch" aria-label="Vim keys" checked={state()!.keymap === "vim"} onChange={(event) => void props.store.consoleRequest("pref", { key: "keymap", value: event.currentTarget.checked ? "vim" : "standard" })} /></label>
-          <label class="field switch-field"><span>Motion in panels<small class="muted">Animations and transitions; shared with /motion.</small></span><input type="checkbox" class="switch" aria-label="Motion" checked={state()!.motion !== false} onChange={(event) => void props.store.consoleRequest("pref", { key: "motion", value: event.currentTarget.checked ? "on" : "off" })} /></label>
+          <label class="field switch-field"><span>Vim keys in text inputs<small class="muted">Shared with the terminal's /vim.</small></span><input type="checkbox" role="switch" class="switch" aria-label="Vim keys" checked={state()!.keymap === "vim"} onChange={(event) => void props.store.consoleRequest("pref", { key: "keymap", value: event.currentTarget.checked ? "vim" : "standard" })} /></label>
+          <label class="field switch-field"><span>Motion in panels<small class="muted">Animations and transitions; shared with /motion.</small></span><input type="checkbox" role="switch" class="switch" aria-label="Motion" checked={state()!.motion !== false} onChange={(event) => void props.store.consoleRequest("pref", { key: "motion", value: event.currentTarget.checked ? "on" : "off" })} /></label>
         </div></Show>
       </section>
-      <section class="settings-section" id="settings-privacy"><div class="section-head"><Icon name="mask" size={16} /><div><h2>Privacy</h2><p class="muted small">Takes effect immediately.</p></div></div>
-        <div class="settings-grid">
-          <label class="field switch-field"><span>Incognito<small class="muted">Nothing is saved; apps and files are off.</small></span><input type="checkbox" class="switch" aria-label="Incognito" checked={props.store.state.snapshot?.settings.incognito ?? false} onChange={(event) => void props.store.command({ Incognito: { on: event.currentTarget.checked } })} /></label>
-          <Show when={state()}><label class="field switch-field"><span>Record training data<small class="muted">Local, scrubbed traces for {props.store.state.snapshot?.active_space_name}.</small></span><input type="checkbox" class="switch" aria-label="Record training data" checked={state()!.training} onChange={(event) => void props.store.command({ SetTraining: { on: event.currentTarget.checked } })} /></label></Show>
-        </div>
-      </section>
+      {renderGroups(basicGroups)}
       <section class="settings-section" id="settings-providers"><div class="section-head"><Icon name="plug" size={16} /><div><h2>Providers</h2><p class="muted small">Keys stay on the host and are never shown again.</p></div></div>
         <LoginPanel store={props.store} />
         <LocalRuntime store={props.store} />
       </section>
+      <section class="settings-section" id="settings-privacy"><div class="section-head"><Icon name="mask" size={16} /><div><h2>Privacy</h2><p class="muted small">Takes effect immediately.</p></div></div>
+        <div class="settings-grid">
+          <label class="field switch-field"><span>Incognito<small class="muted">Nothing is saved; apps and files are off.</small></span><input type="checkbox" role="switch" class="switch" aria-label="Incognito" checked={props.store.state.snapshot?.settings.incognito ?? false} onChange={(event) => void props.store.command({ Incognito: { on: event.currentTarget.checked } })} /></label>
+          <Show when={state()}><label class="field switch-field"><span>Record training data<small class="muted">Local, scrubbed traces for {props.store.state.snapshot?.active_space_name}.</small></span><input type="checkbox" role="switch" class="switch" aria-label="Record training data" checked={state()!.training} onChange={(event) => void props.store.command({ SetTraining: { on: event.currentTarget.checked } })} /></label></Show>
+        </div>
+      </section>
+      <section class="settings-section" id="settings-sync"><SyncPage store={props.store} /></section>
+      <h2 class="settings-divider">Advanced</h2>
+      {renderGroups(advancedGroups)}
       <section class="settings-section" id="settings-prompt"><div class="section-head"><Icon name="edit" size={16} /><div><h2>System prompt</h2><p class="muted small">The base prompt for every space. Space instructions live on each space's page.</p></div></div>
         <DocumentEditor store={props.store} kind="system" label="Base system prompt" hint="Changes apply to every new turn on every backend." />
       </section>
-      <section class="settings-section" id="settings-sync"><SyncPage store={props.store} /></section>
       <section class="settings-section" id="settings-keys"><div class="section-head"><Icon name="keyboard" size={16} /><div><h2>Keys and commands</h2><p class="muted small">Type / in the composer for any of these.</p></div></div><KeysAndCommands store={props.store} /></section>
       <Show when={dirty()}><div class="save-bar" role="region" aria-label="Unsaved settings"><span>Unsaved changes</span><button onClick={() => setValues({ ...baseline() })} disabled={busy()}>Discard</button><button class="primary" disabled={busy()} onClick={() => void save()}>Save settings</button></div></Show>
       <Show when={notice() && !dirty()}><p role="status" class="toast-inline">{notice()}</p></Show>

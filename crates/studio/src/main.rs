@@ -1,6 +1,7 @@
 //! Native studio shell. Tests exercise the backend without constructing a window.
 
 mod backend;
+mod bridge;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -38,6 +39,9 @@ fn main() -> Result<()> {
     let _runtime = runtime.enter();
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
+    if first.as_deref() == Some(std::ffi::OsStr::new("--bridge")) {
+        return bridge::run(&runtime, args.map(PathBuf::from).collect());
+    }
     let attached = first.as_deref() == Some(std::ffi::OsStr::new("--attach"));
     let path = if attached { args.next() } else { first }.map(PathBuf::from);
     let space = space::Space::open()?;
@@ -209,7 +213,12 @@ fn start_threads(proxy: &EventLoopProxy<Message>, attached: bool) {
     });
 }
 
-async fn respond(backend: &Arc<Mutex<Backend>>, uri: &str) -> Response<Vec<u8>> {
+/// One protocol request, answered the same way for the window and the browser bridge:
+/// status, content type, cache policy and body.
+async fn resolve(
+    backend: &Arc<Mutex<Backend>>,
+    uri: &str,
+) -> (u16, &'static str, &'static str, Vec<u8>) {
     let (remote, thumbnail) = {
         let backend = backend.lock().expect("backend lock");
         (backend.remote_image(uri), backend.thumbnail_job(uri))
@@ -221,19 +230,19 @@ async fn respond(backend: &Arc<Mutex<Backend>>, uri: &str) -> Response<Vec<u8>> 
     } else {
         backend.lock().expect("backend lock").serve(uri)
     };
-    let (status, mime, bytes) = match result {
-        Ok((mime, bytes)) => (200, mime, bytes),
+    match result {
+        Ok((mime, bytes)) => (200, mime, backend::cache_control(uri, &bytes), bytes),
         Err(_) => (
             404,
             "text/plain; charset=utf-8",
+            "no-store",
             b"Resource unavailable".to_vec(),
         ),
-    };
-    let cache_control = if status == 200 {
-        backend::cache_control(uri, &bytes)
-    } else {
-        "no-store"
-    };
+    }
+}
+
+async fn respond(backend: &Arc<Mutex<Backend>>, uri: &str) -> Response<Vec<u8>> {
+    let (status, mime, cache_control, bytes) = resolve(backend, uri).await;
     Response::builder()
         .status(status)
         .header("Content-Type", mime)

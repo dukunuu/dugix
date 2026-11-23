@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openScreen } from "./nav";
 import { TOKEN, hostBinary, startHost, type LiveHost } from "./live-support";
 
 /* End to end against a real `dugix host` (no mocked API). Runs whenever a
@@ -59,10 +60,10 @@ test.describe("live host", () => {
     await expect(composer).toHaveValue(/Plan 6 days/);
     await composer.fill("");
 
-    // Pin it through the terminal's own /pin-panel, then find it under Tools → Apps.
+    // Pin it through the terminal's own /pin-panel, then find it under Library → Apps.
     await composer.fill("/pin-panel tripper");
     await composer.press("Enter");
-    await page.getByRole("navigation", { name: "Workspace" }).getByRole("button", { name: "Tools" }).click();
+    await openScreen(page, "Library");
     await page.getByRole("tab", { name: "Apps" }).click();
     // Like the terminal, /pin-panel pins the newest panel on screen.
     await expect(page.getByRole("button", { name: "Unpin tripper" })).toBeVisible();
@@ -70,21 +71,24 @@ test.describe("live host", () => {
     await expect(page.locator(".pinned-panels .lp-panel")).toBeVisible();
 
     // Vim keys, harpoon pins and the terminal's command parser, on the real host.
-    await page.getByRole("navigation", { name: "Workspace" }).getByRole("button", { name: "Chat" }).click();
+    await openScreen(page, "Chat");
     await composer.fill("/harpoon pin 3");
     await composer.press("Enter");
     await expect.poll(async () => (await (await fetch(`${base}/v1/console/state`, { headers: { Authorization: `Bearer ${TOKEN}` } })).json()).harpoon[2]).not.toBeNull();
     await composer.fill("/vim off");
     await composer.press("Enter");
-    await expect(page.getByText("INSERT", { exact: true })).toHaveCount(0);
+    await expect.poll(async () => (await (await fetch(`${base}/v1/console/state`, { headers: { Authorization: `Bearer ${TOKEN}` } })).json()).keymap).toBe("standard");
+    // With vim keys off, Esc no longer switches the composer to normal mode.
+    await composer.press("Escape");
+    await expect(page.getByText("NORMAL", { exact: true })).toHaveCount(0);
 
-    // The studio renders the deck's slides with the host's renderer.
-    await page.getByRole("navigation", { name: "Workspace" }).getByRole("button", { name: "Tools" }).click();
-    await page.getByRole("tab", { name: "Library" }).click();
+    // "Open in studio" runs the desktop studio itself beside the page, on the real deck.
+    await openScreen(page, "Library");
+    await page.getByRole("tab", { name: "Documents" }).click();
     await page.getByRole("button", { name: "Open in studio" }).click();
-    const slide = page.getByRole("img", { name: /^Slide 1/ });
-    await expect(slide).toBeVisible({ timeout: 20000 });
-    expect(await slide.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(300);
+    const studio = page.frameLocator('iframe[title^="Studio"]');
+    await expect(studio.locator("#canvas")).toContainText("A better story", { timeout: 20000 });
+    await page.getByRole("button", { name: "Close studio" }).click();
     expect(errors).toEqual([]);
   });
 });

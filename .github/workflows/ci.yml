@@ -50,6 +50,6 @@ jobs:
       - name: Browser against a real host
         working-directory: web
         run: |
-          cargo build -p dugix
+          cargo build -p dugix -p dugix-studio
           DUGIX_BIN="$(cargo metadata --format-version 1 --no-deps | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).target_directory))')/debug/dugix" \
-            npx playwright test tests/live-host.spec.ts tests/live-commands.spec.ts --project=desktop
+            npx playwright test tests/live-host.spec.ts tests/live-commands.spec.ts tests/live-studio.spec.ts --project=desktop

@@ -32,7 +32,7 @@ export function AgentsPage(props: { store: DugixStore }) {
   const uptime = (secs: number) => secs >= 3600 ? `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m` : secs >= 60 ? `${Math.floor(secs / 60)}m` : `${secs}s`;
   return <section class="agents-screen">
     <aside class="agent-rail" aria-label="Agents">
-      <div class="agent-rail-head"><div><p class="eyebrow">AGENTS</p><h1>Fleet</h1></div></div>
+      <div class="agent-rail-head"><div><h1>Agents</h1><p class="muted small">Coding agents and shells on the host</p></div></div>
       <div class="agent-rail-actions"><button class="primary" onClick={() => setStarting("agent")}><Icon name="plus" size={14} />Agent</button><button onClick={() => setStarting("shell")} title="Your own shell, on this machine's browser only"><Icon name="terminal" size={14} />Shell</button></div>
       <Show when={error()}><p class="error-banner" role="alert">{error()}</p></Show>
       <div class="agent-list">
@@ -108,7 +108,7 @@ function StartDialog(props: { store: DugixStore; mode: "agent" | "shell"; kinds:
   }
   return <div class="modal-backdrop" role="presentation" onClick={(event) => event.target === event.currentTarget && props.onClose()}>
     <form class="modal start-agent" role="dialog" aria-modal="true" aria-label={props.mode === "shell" ? "Open a shell" : "Start an agent"} onSubmit={start}>
-      <header><div><span class="eyebrow">FLEET</span><h2>{props.mode === "shell" ? "Open a shell" : "Start an agent"}</h2></div><button type="button" class="icon-button" aria-label="Close" onClick={props.onClose}><Icon name="close" /></button></header>
+      <header><div><span class="eyebrow">Fleet</span><h2>{props.mode === "shell" ? "Open a shell" : "Start an agent"}</h2></div><button type="button" class="icon-button" aria-label="Close" onClick={props.onClose}><Icon name="close" /></button></header>
       <div class="modal-body start-body">
         <Show when={props.mode === "agent"}>
           <Show when={props.kinds.length === 0}><p class="error-banner" role="alert">No agent CLI found on the host's PATH (claude, codex, pi, agy). Install one, or open a shell instead.</p></Show>

@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import type { DugixStore } from "./state";
+import { Empty } from "./ui";
 interface AppEntry { name: string; url: string | null; served_from: string | null }
 interface Source { content: string; hash: string }
 
@@ -98,7 +99,7 @@ export function AppsPage(props: { store: DugixStore }) {
     <div class="panel-toolbar"><p class="muted small">Apps in {props.store.state.snapshot?.active_space_name}. Ask Dugix in chat to build or change one.</p><button disabled={busy()} onClick={() => { if (discard()) void catalog(); }}>Refresh apps</button></div>
     <Show when={error()}><p class="error-banner" role="alert">{error()}</p></Show>
     <Show when={busy()}><p role="status">Loading…</p></Show>
-    <div class="app-catalog"><For each={apps()} fallback={<Show when={!busy()}><p class="muted">No apps in this space. Ask Dugix to build one in Chat.</p></Show>}>{(app) => <button classList={{ selected: selected()?.name === app.name }} disabled={busy()} onClick={() => void select(app)}>{app.name}</button>}</For></div>
+    <div class="app-catalog"><For each={apps()} fallback={<Show when={!busy()}><Empty icon="apps" title="No apps in this space yet">Ask Dugix in chat to build one, like “a tip calculator” or “a habit tracker”.</Empty></Show>}>{(app) => <button classList={{ selected: selected()?.name === app.name }} disabled={busy()} onClick={() => void select(app)}>{app.name}</button>}</For></div>
     <Show when={selected()}>{(app) => <div class="app-workbench"><h2>{app().name}</h2>
       <Show when={app().url} fallback={<><p class="muted">App server unavailable or app not registered.</p><button disabled={busy()} onClick={() => void register()}>Register app</button></>}>
         <a class="app-launch" href={appUrl()} target="_blank" rel="noopener noreferrer">Launch app ↗</a>

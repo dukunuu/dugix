@@ -9,6 +9,7 @@ export default defineConfig({
     proxy: {
       "/v1": "http://127.0.0.1:8643",
       "/.well-known/dugix": "http://127.0.0.1:8643",
+      "/studio": "http://127.0.0.1:8643",
     },
   },
   build: {

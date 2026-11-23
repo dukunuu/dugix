@@ -35,11 +35,14 @@ export function SwarmPanel(props: { store: DugixStore }) {
       <div class="panel-toolbar"><label class="switch-label"><button class="toggle" classList={{ on: enabled() }} role="switch" aria-checked={enabled()} aria-label="Swarm mode" onClick={() => void mode(!enabled())}><span /></button><span>Swarm mode for <strong>{props.store.state.snapshot?.sessions.find((entry) => entry.id === session())?.title || "this conversation"}</strong></span></label><div class="toolbar-actions"><Show when={running()}><Badge tone="accent">running</Badge></Show><button onClick={() => void run("start")}><Icon name="play" size={13} />Start</button><button onClick={() => void run("stop")}><Icon name="stop" size={13} />Stop</button></div></div>
       <datalist id="swarm-models"><For each={models()}>{(model) => <option value={model.id}>{model.name}</option>}</For></datalist>
       <div class="list">
-        <For each={personas()} fallback={<Empty icon="agents" title="No personas yet">Add up to six: each drafts with its own model and voice.</Empty>}>{(persona, index) => <div class="persona-row">
-          <input aria-label="Persona name" placeholder="Name" value={persona.name} onInput={(event) => update(index(), "name", event.currentTarget.value)} />
-          <input aria-label="Persona model" placeholder="Model" list="swarm-models" value={persona.model} onInput={(event) => update(index(), "model", event.currentTarget.value)} />
-          <input aria-label="Persona blurb" placeholder="How this persona thinks" value={persona.blurb} onInput={(event) => update(index(), "blurb", event.currentTarget.value)} />
-          <button class="icon-button danger" aria-label="Remove persona" onClick={() => setPersonas(personas().filter((_, row) => row !== index()))}><Icon name="trash" size={14} /></button>
+        <For each={personas()} fallback={<Empty icon="agents" title="No personas yet">Add up to six: each drafts with its own model and voice.</Empty>}>{(persona, index) => <div class="persona-card">
+          <span class="persona-badge" aria-hidden="true">{(persona.name.trim()[0] || String(index() + 1)).toUpperCase()}</span>
+          <div class="persona-fields">
+            <label class="field">Name<input aria-label="Persona name" placeholder="e.g. Skeptic" value={persona.name} onInput={(event) => update(index(), "name", event.currentTarget.value)} /></label>
+            <label class="field">Model<input aria-label="Persona model" placeholder="Model id" list="swarm-models" value={persona.model} onInput={(event) => update(index(), "model", event.currentTarget.value)} /></label>
+            <label class="field span-2">How it thinks<input aria-label="Persona blurb" placeholder="e.g. Pokes holes in every claim, asks for evidence" value={persona.blurb} onInput={(event) => update(index(), "blurb", event.currentTarget.value)} /></label>
+          </div>
+          <button class="icon-button danger" aria-label="Remove persona" title="Remove" onClick={() => setPersonas(personas().filter((_, row) => row !== index()))}><Icon name="trash" size={14} /></button>
         </div>}</For>
       </div>
       <div class="form-actions"><button disabled={personas().length >= 6} onClick={() => setPersonas([...personas(), { name: "", model: props.store.state.snapshot?.settings.model ?? "", blurb: "" }])}><Icon name="plus" size={13} />Add persona</button><button class="primary" onClick={() => void save()}>Save roster</button></div>

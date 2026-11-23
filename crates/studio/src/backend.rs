@@ -478,6 +478,11 @@ impl Backend {
         Self::open(path, files_dir, data_dir, true)
     }
 
+    /// Who answers Open and Save: the OS by default, the browser in `--bridge` mode.
+    pub fn set_dialogs(&mut self, dialogs: Arc<dyn Dialogs>) {
+        self.dialogs = dialogs;
+    }
+
     fn open(path: Option<&Path>, files_dir: &Path, data_dir: &Path, defer: bool) -> Result<Self> {
         let recent = data_dir.join("studio-recent.json");
         let remembered = fs::read(&recent)

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openScreen } from "./nav";
 import { TOKEN, hostBinary, startHost, type LiveHost } from "./live-support";
 
 /* The fleet board against a real host: pick a folder on the host machine,
@@ -19,8 +20,8 @@ test.describe("live fleet", () => {
     await page.goto(live.base);
     await page.getByLabel("Host token").fill(TOKEN);
     await page.getByRole("button", { name: "Connect", exact: false }).click();
-    await page.getByRole("navigation", { name: "Workspace" }).getByRole("button", { name: "Agents" }).click();
-    await expect(page.getByRole("heading", { name: "Fleet" })).toBeVisible();
+    await openScreen(page, "Agents");
+    await expect(page.getByRole("heading", { name: "Agents", level: 1 })).toBeVisible();
 
     await page.getByRole("button", { name: "Shell" }).click();
     const dialog = page.getByRole("dialog", { name: "Open a shell" });

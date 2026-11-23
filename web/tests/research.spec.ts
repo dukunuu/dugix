@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { mergeResearch } from "../src/Research";
+import { mergeResearch, researchSteps } from "../src/research-model";
 
 test("research projection keeps stage updates and parked gates on reconnect", () => {
   const snapshot = {
@@ -12,6 +12,25 @@ test("research projection keeps stage updates and parked gates on reconnect", ()
   const next = mergeResearch(view, { Stage: { label: "search", detail: "3 sources" } }, "s1");
   expect(next.stages.map((stage) => stage.label)).toEqual(["survey", "search"]);
   expect(next.stages[1].detail).toBe("3 sources");
+});
+
+test("host stages fold into the pipeline stepper with search progress", () => {
+  const steps = researchSteps([
+    { label: "web survey", detail: "done — landscape mapped for planning" },
+    { label: "planner", detail: "done — 3 questions" },
+    { label: "searcher 1 1/3", detail: "done — 4 sources" },
+    { label: "searcher 1 2/3", detail: "working — reading docs" },
+    { label: "steer #1", detail: "skip vendor blogs" },
+  ], false);
+  const by = Object.fromEntries(steps.map((step) => [step.id, step]));
+  expect(by.survey.state).toBe("done");
+  expect(by.plan.state).toBe("done");
+  expect(by.search.state).toBe("active");
+  expect(by.search.progress).toEqual({ done: 1, total: 3 });
+  expect(by.search.entries.at(-1)?.detail).toBe("reading docs");
+  expect(by.write.state).toBe("pending");
+  expect(researchSteps([{ label: "verifier", detail: "error — timeout" }], false).find((step) => step.id === "verify")?.state).toBe("error");
+  expect(researchSteps([{ label: "writer", detail: "done — report" }], true).every((step) => step.state === "done")).toBe(true);
 });
 
 test("research activity starts a project and exposes the steering controls", async ({ page, isMobile }) => {

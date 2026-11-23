@@ -1,4 +1,4 @@
-import { For, Show, type JSX } from "solid-js";
+import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 
 /** One line-icon set (24px grid, stroke) so every screen speaks the same visual language. */
 const paths: Record<string, string> = {
@@ -45,6 +45,13 @@ const paths: Record<string, string> = {
   keyboard: "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10",
   plug: "M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4",
   queue: "M4 6h16M4 12h10M4 18h7M17 15l4 3-4 3z",
+  compose: "M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M17.6 3.4a2 2 0 0 1 2.9 2.9L12 14.8l-3.6.8.8-3.6z",
+  sidebar: "M4 5h16v14H4zM9.5 5v14",
+  help: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6M12 17v.5",
+  info: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v5.5M12 7.6v.4",
+  chevronDown: "M6 9l6 6 6-6",
+  arrowUp: "M12 19V5M6 11l6-6 6 6",
+  bolt: "M13 3L5 13.5h6L10 21l8-10.5h-6z",
   globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9c-2.5-2.5-3.5-5.5-3.5-9s1-6.5 3.5-9z",
 };
 
@@ -54,15 +61,29 @@ export function Icon(props: { name: IconName; size?: number; class?: string; fil
   return <svg class={`icon ${props.class ?? ""}`} width={props.size ?? 16} height={props.size ?? 16} viewBox="0 0 24 24" fill={props.filled ? "currentColor" : "none"} stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={paths[props.name]} /></svg>;
 }
 
-export function PageHeader(props: { eyebrow: string; title: string; subtitle?: string; actions?: JSX.Element }) {
-  return <header class="page-header"><div><p class="eyebrow">{props.eyebrow}</p><h1>{props.title}</h1><Show when={props.subtitle}><p class="muted">{props.subtitle}</p></Show></div><Show when={props.actions}><div class="page-actions">{props.actions}</div></Show></header>;
+export function PageHeader(props: { eyebrow?: string; title: string; subtitle?: string; actions?: JSX.Element }) {
+  return <header class="page-header"><div><Show when={props.eyebrow}><p class="eyebrow">{props.eyebrow}</p></Show><h1>{props.title}</h1><Show when={props.subtitle}><p class="muted">{props.subtitle}</p></Show></div><Show when={props.actions}><div class="page-actions">{props.actions}</div></Show></header>;
 }
 
 export interface TabItem<T extends string> { id: T; label: string; icon?: IconName; hint?: string }
 
-/** Real tabs with roving selection; the parent owns which one is open. */
+/** Real tabs with roving focus (arrow keys, Home, End); the parent owns which one is open. */
 export function Tabs<T extends string>(props: { label: string; items: TabItem<T>[]; value: T; onChange: (value: T) => void }) {
-  return <div class="tabs" role="tablist" aria-label={props.label}><For each={props.items}>{(item) => <button role="tab" aria-selected={props.value === item.id} classList={{ tab: true, selected: props.value === item.id }} title={item.hint} onClick={() => props.onChange(item.id)}><Show when={item.icon}><Icon name={item.icon!} size={15} /></Show><span>{item.label}</span></button>}</For></div>;
+  let list!: HTMLDivElement;
+  function onKey(event: KeyboardEvent) {
+    const index = props.items.findIndex((item) => item.id === props.value);
+    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    const next = event.key === "Home" ? 0 : event.key === "End" ? props.items.length - 1 : step ? (index + step + props.items.length) % props.items.length : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    props.onChange(props.items[next].id);
+    queueMicrotask(() => list.querySelectorAll<HTMLButtonElement>("[role=tab]")[next]?.focus());
+  }
+  // Fade the edge only while some tabs are scrolled out of view.
+  const [overflow, setOverflow] = createSignal(false);
+  const measure = () => setOverflow(list.scrollWidth - list.scrollLeft - list.clientWidth > 2);
+  onMount(() => { measure(); const observer = new ResizeObserver(measure); observer.observe(list); onCleanup(() => observer.disconnect()); });
+  return <div class="tabs" classList={{ overflowing: overflow() }} role="tablist" aria-label={props.label} ref={list} onKeyDown={onKey} onScroll={measure}><For each={props.items}>{(item) => <button role="tab" aria-selected={props.value === item.id} tabIndex={props.value === item.id ? 0 : -1} classList={{ tab: true, selected: props.value === item.id }} title={item.hint} onClick={() => props.onChange(item.id)}><Show when={item.icon}><Icon name={item.icon!} size={15} /></Show><span>{item.label}</span></button>}</For></div>;
 }
 
 export function Empty(props: { icon: IconName; title: string; children?: JSX.Element }) {

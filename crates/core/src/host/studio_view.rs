@@ -34,6 +34,8 @@ pub(super) fn dispatch(
     };
     match (method, path) {
         ("GET", "/v1/console/studio") => open(&root, &relative),
+        // Where a browser studio session runs: the space's files and the file to open.
+        ("POST", "/v1/console/studio/session") => session(app.incognito, &root, &relative),
         ("GET", "/v1/console/studio/slide") => {
             let (_, file) = files::resolve(&root, &relative)?;
             let deck = files::read_deck(&file)?;
@@ -70,6 +72,59 @@ pub(super) fn dispatch(
         }
         _ => bail!("unknown studio route"),
     }
+}
+
+/// The files folder and, if one was named, the file a browser studio opens. A file
+/// that does not exist yet may be named in the usual place (studio creates it on the
+/// first edit); a bare name means a deck.
+fn session(incognito: bool, root: &std::path::Path, relative: &str) -> Result<Value> {
+    if incognito {
+        bail!("studio isn't available in incognito mode");
+    }
+    for folder in ["decks", "docs", "sheets"] {
+        std::fs::create_dir_all(root.join(folder))?;
+    }
+    let files = root.canonicalize()?;
+    let relative = relative.trim();
+    if relative.is_empty() {
+        return Ok(json!({ "files": files, "path": Value::Null }));
+    }
+    let relative = if relative.contains('/')
+        || std::path::Path::new(relative)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    {
+        relative.to_string()
+    } else {
+        format!("decks/{relative}.deck.json")
+    };
+    let path = match files::resolve(&files, &relative) {
+        Ok((_, path)) => path,
+        Err(_) if new_file(&relative) && !files.join(&relative).exists() => files.join(&relative),
+        Err(error) => return Err(error),
+    };
+    Ok(json!({ "files": files, "path": path }))
+}
+
+/// `decks/name.deck.json` (or a doc or sheet) with a plain, safe file name.
+fn new_file(relative: &str) -> bool {
+    let Some((folder, name)) = relative.split_once('/') else {
+        return false;
+    };
+    let suffix = match folder {
+        "decks" => ".deck.json",
+        "docs" => ".doc.json",
+        "sheets" => ".sheet.json",
+        _ => return false,
+    };
+    name.strip_suffix(suffix).is_some_and(|stem| {
+        !stem.is_empty()
+            && stem.len() <= 120
+            && !stem.starts_with('.')
+            && stem
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
+    })
 }
 
 fn open(root: &std::path::Path, relative: &str) -> Result<Value> {
@@ -109,4 +164,42 @@ fn open(root: &std::path::Path, relative: &str) -> Result<Value> {
             })
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_browser_session_opens_existing_files_names_new_ones_and_refuses_the_rest() {
+        let root =
+            std::env::temp_dir().join(format!("dugix-studio-session-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let library = session(false, &root, "").unwrap();
+        assert!(library["path"].is_null());
+        let files = std::path::PathBuf::from(library["files"].as_str().unwrap());
+        assert!(
+            files.join("decks").is_dir()
+                && files.join("docs").is_dir()
+                && files.join("sheets").is_dir()
+        );
+
+        let bare = session(false, &root, "launch").unwrap();
+        assert_eq!(
+            bare["path"].as_str().unwrap(),
+            files.join("decks/launch.deck.json").to_str().unwrap()
+        );
+        assert!(session(false, &root, "docs/plan.doc.json").is_ok());
+
+        assert!(session(false, &root, "../escape.deck.json").is_err());
+        assert!(session(false, &root, "decks/../../x.deck.json").is_err());
+        assert!(session(false, &root, "notes/a.txt").is_err());
+        assert!(
+            session(true, &root, "")
+                .unwrap_err()
+                .to_string()
+                .contains("incognito")
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

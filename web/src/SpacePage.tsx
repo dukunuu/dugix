@@ -36,7 +36,7 @@ export function SpacePage(props: { store: DugixStore; router: Router; spaceId: s
     <Show when={space()} fallback={<Empty icon="folder" title="Space not found">It may have been deleted on another device.</Empty>}>{(current) => <>
       <header class="page-header space-header">
         <div class="space-title"><span class="space-glyph"><Icon name="folderOpen" size={22} /></span><div>
-          <p class="eyebrow">SPACE</p>
+          <p class="eyebrow">Space</p>
           <Show when={renaming()} fallback={<h1>{current().name}</h1>}><form onSubmit={(event) => { event.preventDefault(); void rename(); }}><input class="title-input" aria-label="Space name" value={name()} onInput={(event) => setName(event.currentTarget.value)} onBlur={() => void rename()} onKeyDown={(event) => { if (event.key === "Escape") setRenaming(false); }} ref={(element) => queueMicrotask(() => { element.focus(); element.select(); })} /></form></Show>
           <p class="muted">{current().sessions?.length ?? 0} conversations<Show when={current().created_at}> · created {relativeTime(current().created_at)}</Show></p>
         </div></div>
@@ -48,9 +48,9 @@ export function SpacePage(props: { store: DugixStore; router: Router; spaceId: s
       </header>
       <Show when={error()}><p class="error-banner" role="alert">{error()}</p></Show>
       <div class="space-shortcuts">
-        <button onClick={() => { void props.store.switchSpace(current().id).then((ok) => ok && props.router.go("tools", "files")); }}><Icon name="files" size={16} /><span><strong>Files</strong><small>Documents, images, videos, scripts</small></span></button>
-        <button onClick={() => { void props.store.switchSpace(current().id).then((ok) => ok && props.router.go("tools", "apps")); }}><Icon name="apps" size={16} /><span><strong>Apps</strong><small>Generated mini-apps</small></span></button>
-        <button onClick={() => { void props.store.switchSpace(current().id).then((ok) => ok && props.router.go("tools", "library")); }}><Icon name="library" size={16} /><span><strong>Library</strong><small>Decks, docs and sheets</small></span></button>
+        <button onClick={() => { void props.store.switchSpace(current().id).then((ok) => ok && props.router.go("library", "files")); }}><Icon name="files" size={16} /><span><strong>Files</strong><small>Documents, images, videos, scripts</small></span></button>
+        <button onClick={() => { void props.store.switchSpace(current().id).then((ok) => ok && props.router.go("library", "apps")); }}><Icon name="apps" size={16} /><span><strong>Apps</strong><small>Generated mini-apps</small></span></button>
+        <button onClick={() => { void props.store.switchSpace(current().id).then((ok) => ok && props.router.go("library", "documents")); }}><Icon name="library" size={16} /><span><strong>Documents</strong><small>Decks, docs and sheets</small></span></button>
         <button onClick={() => { void props.store.switchSpace(current().id).then((ok) => ok && props.router.go("research")); }}><Icon name="research" size={16} /><span><strong>Research</strong><small>Runs and reports</small></span></button>
       </div>
       <Tabs label="Space sections" value={tab()} onChange={(value) => props.router.go("space", current().id, value)} items={[{ id: "conversations", label: "Conversations", icon: "chat" }, { id: "instructions", label: "Instructions", icon: "edit" }, { id: "memory", label: "Memory", icon: "brain" }]} />

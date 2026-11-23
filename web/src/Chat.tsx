@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, useContext } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, useContext } from "solid-js";
 import { Composer } from "./Composer";
 import { DisplayPanel, sanitizeDisplayParts } from "./DisplayPanel";
 import { MarkdownContent, MediaContext } from "./MarkdownContent";
@@ -6,6 +6,7 @@ import { markdown } from "./markdown";
 import type { DugixStore } from "./state";
 import type { DisplayPart, Gate, Message, StreamDraft } from "./types";
 import { Icon } from "./ui";
+import { IconButton, Menu, Modal, type MenuItems } from "./kit";
 import { LivePanel, PanelHost, uiBlocks } from "./LivePanel";
 
 interface ToolCallData { name: string; arguments: string; result: string }
@@ -41,59 +42,73 @@ export function ChatScreen(props: {
 
   let messageScroll!: HTMLDivElement;
   let pinnedToBottom = true;
-  const keepPinned = () => { if (messageScroll && pinnedToBottom) messageScroll.scrollTop = messageScroll.scrollHeight; };
+  // Instant, not smooth: mid-animation the scroll handler would read "not at the bottom"
+  // and let go of the pin while a reply is still growing.
+  let pinnedTop = 0;
+  const keepPinned = () => { if (messageScroll && pinnedToBottom) { messageScroll.scrollTo({ top: messageScroll.scrollHeight, behavior: "instant" }); pinnedTop = messageScroll.scrollTop; } };
+  // Let go only when the reader moved up. Content growing below after our own jump
+  // also leaves a gap, and must not unpin (scroll events arrive after layout changes).
+  const onScroll = () => {
+    const gap = messageScroll.scrollHeight - messageScroll.scrollTop - messageScroll.clientHeight;
+    if (gap < 80) pinnedToBottom = true;
+    else if (messageScroll.scrollTop < pinnedTop - 4) pinnedToBottom = false;
+    else if (pinnedToBottom) keepPinned();
+  };
+  let content!: HTMLDivElement;
+  // Panels and images render after the text arrives and grow the reply; follow them too.
+  onMount(() => { const observer = new ResizeObserver(() => keepPinned()); observer.observe(content); onCleanup(() => observer.disconnect()); });
   createEffect(() => { messages(); draft(); queueMicrotask(keepPinned); });
   createEffect(() => { state.activeSessionId; pinnedToBottom = true; queueMicrotask(keepPinned); });
 
-  return <PanelHost.Provider value={{ review: (text) => props.setComposer(text), motion: () => state.console?.motion ?? true }}><div class="chat-screen" onPaste={(event) => { const file = Array.from(event.clipboardData?.files ?? []).find((item) => item.type.startsWith("image/")); if (file) { event.preventDefault(); void attachImage(file); } }}>
-    <div class="message-scroll" ref={messageScroll} onScroll={() => { pinnedToBottom = messageScroll.scrollHeight - messageScroll.scrollTop - messageScroll.clientHeight < 80; }}>
+  const empty = createMemo(() => messages().length === 0 && !draft());
+  return <PanelHost.Provider value={{ review: (text) => props.setComposer(text), motion: () => state.console?.motion ?? true }}><div class="chat-screen" classList={{ empty: empty() }} onPaste={(event) => { const file = Array.from(event.clipboardData?.files ?? []).find((item) => item.type.startsWith("image/")); if (file) { event.preventDefault(); void attachImage(file); } }}>
+    <div class="message-scroll" ref={messageScroll} onScroll={onScroll}><div ref={content}>
       <Show when={state.error}><div class="error-banner" role="alert">{state.error}</div></Show>
-      <Show when={messages().length > 0 || draft()} fallback={<EmptyState store={props.store} onSuggestion={(text) => props.setComposer(text)} />}>
+      <Show when={!empty()} fallback={<Greeting store={props.store} />}>
         <div class="message-column">
           <MessageList messages={messages()} lastAssistant={lastAssistant()} running={running()} store={props.store} />
           <Show when={draft()}>{(value) => <DraftView draft={value()} showReasoning={props.showReasoning} store={props.store} />}</Show>
         </div>
       </Show>
-    </div>
+    </div></div>
     <Show when={state.console?.approval}>{(approval) => <ApprovalBar approval={approval()} onDecide={(decision) => void props.store.command({ Approve: { decision } })} />}</Show>
     <Show when={state.gate && state.gate.session_id === state.activeSessionId ? state.gate : undefined}>{(gate) => <GateBar gate={gate()} onAnswer={async (answer) => { await props.store.command({ AnswerGate: { text: answer } }); props.setComposer(""); }} />}</Show>
     <Show when={attachmentError()}><p class="error-banner" role="alert">{attachmentError()}</p></Show>
     <Composer store={props.store} value={props.composer} setValue={props.setComposer} onSend={props.onSend} running={running()} onStop={() => void props.store.command({ Cancel: { task: null } })} onAttach={(file) => void attachImage(file)} uploading={uploading()} />
+    <Show when={empty() && !props.composer}><Suggestions onPick={(text) => props.setComposer(text)} /></Show>
   </div></PanelHost.Provider>;
 }
 
 /** Copy, export, and context controls for the open conversation; lives in the top bar. */
 export function ConversationMenu(props: { store: DugixStore }) {
   const state = props.store.state;
-  const [open, setOpen] = createSignal(false);
   const [context, setContext] = createSignal<{ system_tokens: number; memory_tokens: number; skills_tokens: number; conversation_tokens: number; limit: number | null; compacted: boolean }>();
   const messages = createMemo(() => state.activeSessionId ? state.messages[state.activeSessionId] ?? [] : []);
   const text = createMemo(() => messages().filter((message) => message.role === "user" || message.role === "assistant").map((message) => `## ${message.role === "user" ? "You" : message.persona || "Dugix"}\n\n${message.content}`).join("\n\n"));
-  async function toggle() {
-    const next = !open(); setOpen(next);
-    if (next && state.activeSessionId) { try { setContext(await props.store.api.context(state.activeSessionId)); } catch { setContext(undefined); } }
+  async function load(open: boolean) {
+    if (open && state.activeSessionId) { try { setContext(await props.store.api.context(state.activeSessionId)); } catch { setContext(undefined); } }
   }
-  async function copy() { try { await navigator.clipboard.writeText(text()); props.store.showStatus("Copied conversation."); } catch { props.store.showStatus("Clipboard unavailable. Use Export conversation to download it."); } setOpen(false); }
-  function exportConversation() { download(new Blob([text()], { type: "text/markdown;charset=utf-8" }), `conversation-${state.activeSessionId ?? "draft"}.md`); setOpen(false); }
-  const run = (command: unknown) => { void props.store.command(command); setOpen(false); };
+  async function copy() { try { await navigator.clipboard.writeText(text()); props.store.showStatus("Copied conversation."); } catch { props.store.showStatus("Clipboard unavailable. Use Export conversation to download it."); } }
+  function exportConversation() { download(new Blob([text()], { type: "text/markdown;charset=utf-8" }), `conversation-${state.activeSessionId ?? "draft"}.md`); }
+  const run = (command: unknown) => () => void props.store.command(command);
   const total = () => { const value = context(); return value ? value.system_tokens + value.memory_tokens + value.skills_tokens + value.conversation_tokens : 0; };
-  return <div class="menu-wrap">
-    <button class="icon-button" aria-label="Conversation actions" aria-expanded={open()} onClick={() => void toggle()}><Icon name="dots" size={18} /></button>
-    <Show when={open()}><button class="popover-scrim" aria-label="Close conversation actions" onClick={() => setOpen(false)} /><div class="menu" role="menu">
-      <Show when={context()} fallback={<p class="menu-note">{messages().reduce((sum, message) => sum + message.content.length, 0).toLocaleString()} characters in transcript</p>}>{(value) => <div class="context-card"><div class="context-bar">
-        <span style={{ flex: value().system_tokens }} class="seg-system" /><span style={{ flex: value().memory_tokens }} class="seg-memory" /><span style={{ flex: value().skills_tokens }} class="seg-skills" /><span style={{ flex: value().conversation_tokens }} class="seg-conversation" /><Show when={value().limit}><span style={{ flex: Math.max(0, value().limit! - total()) }} class="seg-free" /></Show>
-      </div><p class="menu-note">{value().conversation_tokens.toLocaleString()} conversation tokens · {value().system_tokens.toLocaleString()} system · {value().memory_tokens.toLocaleString()} memory · {value().skills_tokens.toLocaleString()} skills{value().limit ? ` / ${value().limit!.toLocaleString()}` : ""}</p></div>}</Show>
-      <button role="menuitem" onClick={() => void copy()}><Icon name="copy" size={14} />Copy conversation</button>
-      <button role="menuitem" onClick={exportConversation}><Icon name="files" size={14} />Export conversation</button>
-      <button role="menuitem" onClick={() => run("Export")}><Icon name="research" size={14} />Export report and sources</button>
-      <div class="menu-divider" />
-      <button role="menuitem" onClick={() => run("Retry")}><Icon name="retry" size={14} />Regenerate last reply</button>
-      <button role="menuitem" onClick={() => run("Undo")}><Icon name="undo" size={14} />Undo the agent's file changes</button>
-      <button role="menuitem" onClick={() => run("Compact")}><Icon name="queue" size={14} />Compact context</button>
-      <button role="menuitem" onClick={() => run("RefreshPrompt")}><Icon name="sparkle" size={14} />Refresh frozen prompt</button>
-      <button role="menuitem" onClick={() => run({ RunResearch: { topic: "", gated: true } })}><Icon name="research" size={14} />Research this conversation</button>
-    </div></Show>
-  </div>;
+  const items: MenuItems = [
+    { label: "Copy conversation", icon: "copy", onSelect: () => void copy() },
+    { label: "Export conversation", icon: "files", onSelect: exportConversation },
+    { label: "Export report and sources", icon: "research", onSelect: run("Export") },
+    "divider",
+    { label: "Regenerate last reply", icon: "retry", onSelect: run("Retry") },
+    { label: "Research this conversation", icon: "research", onSelect: run({ RunResearch: { topic: "", gated: true } }) },
+    { group: "Advanced" },
+    { label: "Compact context", icon: "queue", onSelect: run("Compact") },
+    { label: "Refresh frozen prompt", icon: "sparkle", onSelect: run("RefreshPrompt") },
+    { label: "Undo the agent's file changes", icon: "undo", onSelect: run("Undo") },
+  ];
+  return <Menu label="Conversation actions" class="conversation-menu" items={items} onOpenChange={(open) => void load(open)} trigger={<Icon name="dots" size={18} />} header={
+    <Show when={context()} fallback={<p class="menu-note">{messages().reduce((sum, message) => sum + message.content.length, 0).toLocaleString()} characters in transcript</p>}>{(value) => <div class="context-card"><div class="context-bar">
+      <span style={{ flex: value().system_tokens }} class="seg-system" /><span style={{ flex: value().memory_tokens }} class="seg-memory" /><span style={{ flex: value().skills_tokens }} class="seg-skills" /><span style={{ flex: value().conversation_tokens }} class="seg-conversation" /><Show when={value().limit}><span style={{ flex: Math.max(0, value().limit! - total()) }} class="seg-free" /></Show>
+    </div><p class="menu-note">{value().conversation_tokens.toLocaleString()} conversation tokens · {value().system_tokens.toLocaleString()} system · {value().memory_tokens.toLocaleString()} memory · {value().skills_tokens.toLocaleString()} skills{value().limit ? ` / ${value().limit!.toLocaleString()}` : ""}</p></div>}</Show>
+  } />;
 }
 
 function download(blob: Blob, name: string) {
@@ -116,7 +131,9 @@ function MessageList(props: { messages: Message[]; lastAssistant: Message | unde
 
 function ToolCallsSummary(props: { calls: ToolCallData[] }) {
   const [open, setOpen] = createSignal(false);
-  return <><button class="tool-summary" onClick={() => setOpen(true)}><span class="tool-summary-icon"><Icon name="tools" size={15} /></span><span><strong>{props.calls.length} tool calls</strong><small>Collapsed to keep the conversation readable</small></span><span class="tool-summary-open">Inspect</span></button><Show when={open()}><div class="modal-backdrop" role="presentation" onClick={(event) => event.target === event.currentTarget && setOpen(false)}><section class="modal" role="dialog" aria-modal="true" aria-label="Tool calls"><header><div><span class="eyebrow">ACTIVITY</span><h2>{props.calls.length} tool calls</h2></div><button class="icon-button" onClick={() => setOpen(false)} aria-label="Close tool calls"><Icon name="close" /></button></header><div class="modal-body"><For each={props.calls}>{(call) => <ToolCallView call={call} />}</For></div></section></div></Show></>;
+  const names = createMemo(() => [...new Set(props.calls.map((call) => call.name))].slice(0, 4).join(", "));
+  return <><button class="tool-summary" onClick={() => setOpen(true)}><Icon name="tools" size={14} class="tool-summary-icon" /><span>Used {props.calls.length} tools<small>{names()}</small></span><Icon name="chevron" size={13} class="tool-caret" /></button>
+    <Modal open={open()} onClose={() => setOpen(false)} title={`${props.calls.length} tool calls`} eyebrow="Activity" closeLabel="Close tool calls"><div class="dialog-body"><For each={props.calls}>{(call) => <ToolCallView call={call} />}</For></div></Modal></>;
 }
 
 function MessageView(props: { message: Message; last: boolean; store: DugixStore; occurrences?: number[] }) {
@@ -127,17 +144,25 @@ function MessageView(props: { message: Message; last: boolean; store: DugixStore
   if (props.message.role === "recall") return null;
   const assistant = props.message.role !== "user";
   async function copy() { try { await navigator.clipboard.writeText(props.message.content); setCopied(true); window.setTimeout(() => setCopied(false), 1400); } catch { props.store.showStatus("Clipboard unavailable."); } }
+  const persona = () => props.message.persona && props.message.persona !== "Dugix" ? props.message.persona : "";
   return <article classList={{ message: true, user: !assistant, assistant }}>
-    <Show when={assistant}><div class="message-avatar"><Icon name="sparkle" size={15} /></div></Show>
-    <div class="message-body"><Show when={assistant}><div class="message-meta"><strong>{props.message.persona || "Dugix"}</strong><Show when={props.message.model}><span>{props.message.model}</span></Show></div></Show>
-      <Show when={props.message.reasoning}><details class="reasoning" open={preferences?.showReasoning()}><summary>Reasoning</summary><div class="reasoning-copy">{props.message.reasoning}</div></details></Show>
+    <div class="message-body"><Show when={assistant && persona()}><div class="message-meta"><strong>{persona()}</strong></div></Show>
+      <Show when={props.message.reasoning}><Reasoning text={props.message.reasoning!} open={preferences?.showReasoning() ?? false} /></Show>
       <MessageContent content={props.message.content} displayParts={assistant ? props.message.display_parts : undefined} store={assistant ? props.store : undefined} occurrences={props.occurrences} />
-      <Show when={assistant}><div class="message-footer">
-        <Show when={assistant && (props.message.tokens || props.message.cost)}><div class="message-stats"><Show when={props.message.tokens}><span>{props.message.tokens} tokens</span></Show><Show when={props.message.secs}><span>{props.message.secs!.toFixed(1)}s</span></Show><Show when={props.message.cost}><span>${props.message.cost!.toFixed(4)}</span></Show></div></Show>
-        <div class="message-actions"><button class="icon-button" aria-label={copied() ? "Copied" : "Copy message"} title="Copy" onClick={() => void copy()}><Icon name={copied() ? "check" : "copy"} size={14} /></button><Show when={props.last}><button class="icon-button" aria-label="Regenerate reply" title="Regenerate" onClick={() => void props.store.command("Retry")}><Icon name="retry" size={14} /></button></Show></div>
-      </div></Show>
+      <div class="message-footer">
+        <div class="message-actions">
+          <IconButton label={copied() ? "Copied" : "Copy message"} tip={copied() ? "Copied" : "Copy"} icon={copied() ? "check" : "copy"} size={15} onClick={() => void copy()} />
+          <Show when={assistant && props.last}><IconButton label="Regenerate reply" tip="Regenerate" icon="retry" size={15} onClick={() => void props.store.command("Retry")} /></Show>
+        </div>
+        <Show when={assistant && (props.message.model || props.message.tokens || props.message.cost)}><div class="message-stats"><Show when={props.message.model}><span>{props.message.model}</span></Show><Show when={props.message.tokens}><span>{props.message.tokens} tokens</span></Show><Show when={props.message.secs}><span>{props.message.secs!.toFixed(1)}s</span></Show><Show when={props.message.cost}><span>${props.message.cost!.toFixed(4)}</span></Show></div></Show>
+      </div>
     </div>
   </article>;
+}
+
+function Reasoning(props: { text: string; open: boolean; live?: boolean }) {
+  return <details class="reasoning" open={props.open}><summary><Show when={props.live} fallback="Reasoning">
+    <span class="shimmer">Thinking</span></Show><Icon name="chevron" size={12} class="reasoning-caret" /></summary><div class="reasoning-copy">{props.text}</div></details>;
 }
 
 function MessageContent(props: { content: string; displayParts?: DisplayPart[] | null; store?: DugixStore; occurrences?: number[]; live?: boolean }) {
@@ -176,7 +201,7 @@ function splitSources(content: string): { body: string; items: string } {
 }
 
 function ToolCallView(props: { call: ToolCallData }) {
-  return <article class="tool-message"><div class="tool-avatar"><Icon name="tools" size={14} /></div><div class="tool-content"><details><summary><strong>{toolSummary(props.call)}</strong><span>tool call</span></summary><div class="tool-detail"><label>ARGUMENTS</label><pre>{prettyJson(props.call.arguments)}</pre><label>RESULT</label><pre>{props.call.result || "(no result)"}</pre></div></details></div></article>;
+  return <article class="tool-message"><details><summary><Icon name="tools" size={13} class="tool-icon" /><span class="tool-name">{toolSummary(props.call)}</span><Icon name="chevron" size={12} class="tool-caret" /></summary><div class="tool-detail"><label>Arguments</label><pre>{prettyJson(props.call.arguments)}</pre><label>Result</label><pre>{props.call.result || "(no result)"}</pre></div></details></article>;
 }
 
 function parseToolCall(content: string): ToolCallData {
@@ -198,7 +223,13 @@ function toolSummary(call: ToolCallData): string {
 }
 
 function DraftView(props: { draft: StreamDraft; showReasoning: boolean; store: DugixStore }) {
-  return <><Show when={props.draft.tools.length > 10} fallback={<For each={props.draft.tools}>{(tool) => <ToolCallView call={tool} />}</For>}><ToolCallsSummary calls={props.draft.tools} /></Show><article class="message assistant draft-message"><div class="message-avatar"><Icon name="sparkle" size={15} /></div><div class="message-body"><div class="message-meta"><strong>Dugix</strong><span class="live-label">LIVE</span></div><Show when={props.draft.reasoning}><details class="reasoning" open={props.showReasoning}><summary>Reasoning</summary><div class="reasoning-copy">{props.draft.reasoning}</div></details></Show><Show when={props.draft.status}><div class="stream-status"><span class="spinner" /> {props.draft.status}</div></Show><MessageContent content={props.draft.answer} store={props.store} live /><Show when={!props.draft.done && !props.draft.error}><span class="cursor" /></Show><Show when={props.draft.error}><div class="stream-error">{props.draft.error}</div></Show></div></article></>;
+  const waiting = () => !props.draft.answer && !props.draft.done && !props.draft.error;
+  return <><Show when={props.draft.tools.length > 10} fallback={<For each={props.draft.tools}>{(tool) => <ToolCallView call={tool} />}</For>}><ToolCallsSummary calls={props.draft.tools} /></Show><article class="message assistant draft-message" aria-busy={!props.draft.done}><div class="message-body">
+    <Show when={props.draft.reasoning}><Reasoning text={props.draft.reasoning} open={props.showReasoning} live={waiting()} /></Show>
+    <Show when={props.draft.status} fallback={<Show when={waiting() && !props.draft.reasoning}><div class="stream-status"><span class="shimmer">Thinking</span></div></Show>}><div class="stream-status"><span class="shimmer">{props.draft.status}</span></div></Show>
+    <MessageContent content={props.draft.answer} store={props.store} live />
+    <Show when={props.draft.answer && !props.draft.done && !props.draft.error}><span class="cursor" aria-hidden="true" /></Show>
+    <Show when={props.draft.error}><div class="stream-error" role="alert">{props.draft.error}</div></Show></div></article></>;
 }
 
 function GateBar(props: { gate: Gate; onAnswer: (answer: string) => Promise<void> }) {
@@ -221,11 +252,18 @@ function ApprovalBar(props: { approval: NonNullable<NonNullable<DugixStore["stat
   </div>;
 }
 
-function EmptyState(props: { store: DugixStore; onSuggestion: (text: string) => void }) {
+function Greeting(props: { store: DugixStore }) {
+  const hour = new Date().getHours();
+  const hello = hour < 5 ? "Working late?" : hour < 12 ? "Good morning." : hour < 18 ? "Good afternoon." : "Good evening.";
+  return <div class="greeting"><h1>{hello} What are we working on?</h1><p>New chat in <strong>{props.store.state.snapshot?.active_space_name ?? "this space"}</strong></p></div>;
+}
+
+function Suggestions(props: { onPick: (text: string) => void }) {
   const suggestions = [
     { icon: "research" as const, title: "Research a topic", text: "/research " },
-    { icon: "chat" as const, title: "Think through a decision", text: "Help me think through a decision: " },
+    { icon: "brain" as const, title: "Think through a decision", text: "Help me think through a decision: " },
     { icon: "apps" as const, title: "Build a small app", text: "Build me an app that " },
+    { icon: "files" as const, title: "Summarize a document", text: "Summarize this document: " },
   ];
-  return <div class="empty-state"><div class="empty-icon"><Icon name="sparkle" size={26} /></div><h1>What are we working on?</h1><p>New conversation in <strong>{props.store.state.snapshot?.active_space_name ?? "this space"}</strong>. Type <kbd>/</kbd> for commands.</p><div class="suggestions"><For each={suggestions}>{(suggestion) => <button onClick={() => props.onSuggestion(suggestion.text)}><Icon name={suggestion.icon} size={16} /><span>{suggestion.title}</span></button>}</For></div></div>;
+  return <div class="suggestions"><For each={suggestions}>{(suggestion, index) => <button style={{ "animation-delay": `${index() * 40}ms` }} onClick={() => props.onPick(suggestion.text)}><Icon name={suggestion.icon} size={15} /><span>{suggestion.title}</span></button>}</For></div>;
 }

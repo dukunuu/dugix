@@ -22,4 +22,5 @@ mod fleet_view;
 mod jobs;
 mod panels_view;
 mod sessions_view;
+mod studio_bridge;
 mod studio_view;

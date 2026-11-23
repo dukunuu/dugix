@@ -37,7 +37,7 @@ export function FolderPicker(props: { store: DugixStore; initial?: string | null
   // A portal: the picker is often opened from inside another form or label.
   return <Portal><div class="modal-backdrop" role="presentation" onClick={(event) => event.target === event.currentTarget && props.onClose()} onKeyDown={(event) => event.key === "Escape" && props.onClose()}>
     <section class="modal folder-picker" role="dialog" aria-modal="true" aria-label={props.title ?? "Choose a folder"}>
-      <header><div><span class="eyebrow">ON THE HOST MACHINE</span><h2>{props.title ?? "Choose a folder"}</h2></div><button type="button" class="icon-button" aria-label="Close folder picker" onClick={props.onClose}><Icon name="close" /></button></header>
+      <header><div><span class="eyebrow">On the host machine</span><h2>{props.title ?? "Choose a folder"}</h2></div><button type="button" class="icon-button" aria-label="Close folder picker" onClick={props.onClose}><Icon name="close" /></button></header>
       <div class="folder-bar">
         <button type="button" class="icon-button" aria-label="Home folder" title="Home" onClick={() => void load(listing()?.home ?? "")}><Icon name="folder" size={15} /></button>
         <button type="button" class="icon-button" aria-label="Parent folder" title="Up one level" disabled={!listing()?.parent} onClick={() => void load(listing()!.parent!)}><Icon name="chevron" size={14} class="flip" /></button>

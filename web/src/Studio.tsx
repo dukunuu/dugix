@@ -71,11 +71,11 @@ export function StudioView(props: { store: DugixStore; router: Router; path: str
   }
   async function duplicate() {
     const result = await post<{ path: string }>("duplicate", {});
-    if (result) props.router.go("tools", "library", result.path);
+    if (result) props.router.go("library", "documents", result.path);
   }
   async function remove() {
     if (!window.confirm(`Move “${file()?.title}” to the space's trash?`)) return;
-    if (await post("delete", {})) props.router.go("tools", "library");
+    if (await post("delete", {})) props.router.go("library", "documents");
   }
   async function sendComment(event: SubmitEvent) {
     event.preventDefault();
@@ -87,7 +87,7 @@ export function StudioView(props: { store: DugixStore; router: Router; path: str
   const rows = createMemo(() => parseCsv(file()?.csv ?? ""));
   return <div class="panel studio">
     <div class="panel-toolbar">
-      <div class="studio-title"><button class="icon-button" aria-label="Back to library" onClick={() => props.router.go("tools", "library")}><Icon name="chevron" size={14} class="flip" /></button><div><strong>{file()?.title ?? "Loading…"}</strong><small>{props.path}</small></div></div>
+      <div class="studio-title"><button class="icon-button" aria-label="Back to library" onClick={() => props.router.go("library", "documents")}><Icon name="chevron" size={14} class="flip" /></button><div><strong>{file()?.title ?? "Loading…"}</strong><small>{props.path}</small></div></div>
       <div class="toolbar-actions">
         <Show when={file()}><label class="inline-field">Export<select aria-label="Export format" disabled={busy()} onChange={(event) => { const value = event.currentTarget.value; event.currentTarget.value = ""; if (value) void exportAs(value); }}><option value="">as…</option><For each={file()!.formats}>{(format) => <option value={format}>{format.toUpperCase()}</option>}</For></select></label></Show>
         <button disabled={busy()} onClick={() => void rename()}>Rename</button>
