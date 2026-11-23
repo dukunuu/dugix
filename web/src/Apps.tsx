@@ -71,15 +71,17 @@ export function AppsPage(props: { store: DugixStore }) {
   async function remove() {
     const app = selected();
     if (!app || !window.confirm(`Delete app “${app.name}” and all its files?`)) return;
+    const current = generation;
     setBusy(true); setError("");
-    try { await props.store.api.request(`/v1/apps?${query(app.name)}`, { method: "DELETE" }); setSelected(undefined); await catalog(); }
-    catch (error) { setError(String(error)); } finally { setBusy(false); }
+    try { await props.store.api.request(`/v1/apps?${query(app.name)}`, { method: "DELETE" }); if (current === generation) { setSelected(undefined); await catalog(); } }
+    catch (error) { if (current === generation) setError(String(error)); } finally { if (current === generation) setBusy(false); }
   }
   async function register() {
     const app = selected(); if (!app) return;
+    const current = generation;
     setBusy(true); setError("");
-    try { await props.store.api.request(`/v1/apps?${query(app.name)}`, { method: "POST" }); await catalog(); }
-    catch (error) { setError(String(error)); } finally { setBusy(false); }
+    try { await props.store.api.request(`/v1/apps?${query(app.name)}`, { method: "POST" }); if (current === generation) await catalog(); }
+    catch (error) { if (current === generation) setError(String(error)); } finally { if (current === generation) setBusy(false); }
   }
   async function build() {
     const app = selected(); const space = props.store.state.snapshot?.active_space_id;

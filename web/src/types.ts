@@ -216,7 +216,7 @@ export type ResearchEvent =
   | { Stage: { label: string; detail: string } }
   | { SurveyReady: { questions: string[]; round: number } }
   | { PlanReady: { questions: PlanQuestion[]; rework: boolean } }
-  | { Done: string | { [key: string]: unknown } };
+  | { Done: string | { Ok: string } | { Err: string } | { [key: string]: unknown } };
 
 export interface PlanQuestion {
   question: string;

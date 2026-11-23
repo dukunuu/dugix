@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { openScreen } from "./nav";
 
 type Call = { method: string; path: string; body: unknown };
 
@@ -84,7 +85,7 @@ async function mockHost(page: Page) {
 
 const shots = process.env.DUGIX_SHOTS;
 async function shot(page: Page, name: string, isMobile: boolean) {
-  if (shots) await page.screenshot({ path: `${shots}/${isMobile ? "mobile" : "desktop"}-${name}.png` });
+  if (shots) { await page.waitForTimeout(450); await page.screenshot({ path: `${shots}/${isMobile ? "mobile" : "desktop"}-${name}.png` }); }
 }
 
 test("composer model chip switches, stars and filters models", async ({ page, isMobile }) => {
@@ -143,9 +144,8 @@ test("command palette jumps across spaces; settings is a dedicated page", async 
   await shot(page, "palette", isMobile);
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { name: "Quarterly report" })).toBeVisible();
-  if (isMobile) await page.getByRole("button", { name: "Open sidebar" }).click();
-  await page.getByRole("navigation", { name: "Workspace" }).getByRole("button", { name: "Settings" }).click();
-  await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
+  await openScreen(page, "Settings", isMobile);
+  await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
   await expect(page.getByLabel("Reply layout")).toHaveValue("auto");
   await page.getByLabel("Answer length").selectOption("concise");
   await expect(page.getByRole("region", { name: "Unsaved settings" })).toBeVisible();
@@ -162,8 +162,7 @@ test("tool approvals and jobs are answerable from the browser", async ({ page, i
   await shot(page, "approval", isMobile);
   await page.getByRole("button", { name: /Allow for session/ }).click();
   expect(host.calls.find((call) => call.path === "/v1/command" && (call.body as { Approve?: unknown }).Approve)?.body).toEqual({ Approve: { decision: "AllowForSession" } });
-  if (isMobile) await page.getByRole("button", { name: "Open sidebar" }).click();
-  await page.getByRole("navigation", { name: "Workspace" }).getByRole("button", { name: "Automation" }).click();
+  await openScreen(page, "Automations", isMobile);
   await expect(page.getByText("Nightly deps")).toBeVisible();
   await page.getByRole("button", { name: "Run Nightly deps now" }).click();
   expect(host.calls.some((call) => call.path === "/v1/command" && JSON.stringify(call.body) === JSON.stringify({ RunJobNow: { id: "j1" } }))).toBe(true);
@@ -186,9 +185,8 @@ test("interactive panels run in chat, and their send buttons fill the composer f
 
 test("studio opens decks from the library with slides, export and comments", async ({ page, isMobile }) => {
   const host = await mockHost(page);
-  if (isMobile) await page.getByRole("button", { name: "Open sidebar" }).click();
-  await page.getByRole("navigation", { name: "Workspace" }).getByRole("button", { name: "Tools" }).click();
-  await page.getByRole("tab", { name: "Library" }).click();
+  await openScreen(page, "Library", isMobile);
+  await page.getByRole("tab", { name: "Documents" }).click();
   await page.getByRole("button", { name: "Open in studio" }).click();
   await expect(page.getByRole("img", { name: "Slide 1: Intro" })).toBeVisible();
   await page.getByRole("button", { name: "Next slide" }).click();

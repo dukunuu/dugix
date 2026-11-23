@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openScreen } from "./nav";
 
 test("management controls persist scoped swarm, watches, and skills", async ({ page, isMobile }) => {
   let space = "default";
@@ -30,8 +31,7 @@ test("management controls persist scoped swarm, watches, and skills", async ({ p
   await page.goto("/");
   await page.getByLabel("Host token").fill("test-token");
   await page.getByRole("button", { name: "Connect", exact: false }).click();
-  if (isMobile) await page.getByRole("button", { name: "Open sidebar" }).click();
-  await page.getByRole("navigation", { name: "Workspace" }).getByRole("button", { name: "Automation" }).click();
+  await openScreen(page, "Automations", isMobile);
   await page.getByRole("tab", { name: "Swarm" }).click();
   await expect(page.getByRole("heading", { name: "Swarm", exact: true })).toBeVisible();
   await page.getByLabel("Persona name").fill("Grace");

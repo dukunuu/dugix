@@ -42,6 +42,7 @@ export function ModelPicker(props: { store: DugixStore; onClose: () => void }) {
   const [query, setQuery] = createSignal("");
   const [cursor, setCursor] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
+  const [refreshing, setRefreshing] = createSignal(false);
   const models = useModels(props.store);
   const currentId = () => props.store.state.snapshot?.settings.model ?? "";
   const filtered = createMemo(() => {
@@ -65,9 +66,12 @@ export function ModelPicker(props: { store: DugixStore; onClose: () => void }) {
     return out;
   });
   const flat = createMemo(() => groups().flatMap((group) => group.models));
+  const indexMap = createMemo(() => new Map(flat().map((model, index) => [model.id, index])));
   createEffect(() => { query(); setCursor(Math.max(0, flat().findIndex((model) => model.id === currentId()))); });
   let list!: HTMLDivElement;
-  createEffect(() => { const index = cursor(); queueMicrotask(() => list?.querySelector(`[data-index="${index}"]`)?.scrollIntoView({ block: "nearest" })); });
+  // Only keyboard moves scroll the list; scrolling under a hovering pointer makes rows jump.
+  let pointer = false;
+  createEffect(() => { const index = cursor(); if (pointer) { pointer = false; return; } queueMicrotask(() => list?.querySelector(`[data-index="${index}"]`)?.scrollIntoView({ block: "nearest" })); });
   async function choose(model: RichModel) {
     if (busy()) return;
     setBusy(true);
@@ -85,7 +89,7 @@ export function ModelPicker(props: { store: DugixStore; onClose: () => void }) {
   }
   function onKey(event: KeyboardEvent) {
     if (event.key === "Escape") { event.preventDefault(); props.onClose(); }
-    else if (event.key === "ArrowDown") { event.preventDefault(); setCursor((value) => Math.min(flat().length - 1, value + 1)); }
+    else if (event.key === "ArrowDown") { event.preventDefault(); setCursor((value) => Math.max(0, Math.min(flat().length - 1, value + 1))); }
     else if (event.key === "ArrowUp") { event.preventDefault(); setCursor((value) => Math.max(0, value - 1)); }
     else if (event.key === "Enter") { event.preventDefault(); const model = flat()[cursor()]; if (model) void choose(model); }
   }
@@ -98,8 +102,8 @@ export function ModelPicker(props: { store: DugixStore; onClose: () => void }) {
         <Show when={flat().length} fallback={<p class="picker-empty">{models().length ? "No model matches." : "No models yet. Add a provider key in Settings."}</p>}>
           <For each={groups()}>{(group) => <div class="picker-group"><div class="picker-group-label">{group.label === "Favorites" ? <><Icon name="star" size={11} filled /> Favorites</> : group.label}<span>{group.models.length}</span></div>
             <For each={group.models}>{(model) => {
-              const at = flat().indexOf(model);
-              return <div role="option" tabindex="-1" data-index={at} aria-selected={model.id === currentId()} classList={{ "model-row": true, active: cursor() === at, current: model.id === currentId() }} onMouseEnter={() => setCursor(at)} onClick={() => void choose(model)}>
+              const at = () => indexMap().get(model.id) ?? -1;
+              return <div role="option" tabindex="-1" data-index={at()} aria-selected={model.id === currentId()} classList={{ "model-row": true, active: cursor() === at(), current: model.id === currentId() }} onMouseEnter={() => { const index = at(); if (index >= 0 && cursor() !== index) { pointer = true; setCursor(index); } }} onClick={() => void choose(model)}>
                 <button class="star-button" classList={{ on: model.favorite }} aria-label={model.favorite ? `Unfavorite ${model.name}` : `Favorite ${model.name}`} onClick={(event) => void star(model, event)}><Icon name="star" size={13} filled={model.favorite} /></button>
                 <span class="model-main"><strong>{shortModelName(model)}</strong><small>{splitModelId(model.id).wire}</small></span>
                 <span class="model-badges">
@@ -114,8 +118,16 @@ export function ModelPicker(props: { store: DugixStore; onClose: () => void }) {
           </div>}</For>
         </Show>
       </div>
-      <Show when={focused()?.efforts?.length ? focused() : undefined}>{(model) => <div class="effort-row"><span>Reasoning for {shortModelName(model())}</span><div><button classList={{ selected: !model().effort }} onClick={() => void effort(model(), null)}>default</button><For each={model().efforts!.filter((value) => value !== "none")}>{(value) => <button classList={{ selected: model().effort === value }} onClick={() => void effort(model(), value)}>{value}</button>}</For><Show when={model().efforts!.includes("none")}><button classList={{ selected: model().effort === "none" }} onClick={() => void effort(model(), "none")}>off</button></Show></div></div>}</Show>
-      <footer class="picker-footer"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> use</span><span><Icon name="star" size={11} /> pin to top</span><button class="link-button" onClick={() => void props.store.api.request("/v1/models/refresh", { method: "POST" }).then(() => props.store.refresh())}>Refresh list</button></footer>
+      {/* Always mounted at one height: the picker is anchored at its bottom, so a row that came and went with the hovered model would move every row under the pointer. */}
+      <Show when={models().some((model) => model.efforts?.length)}><Show when={focused()?.efforts?.length ? focused() : undefined} fallback={<div class="effort-row"><span>{focused() ? `${shortModelName(focused())} has no reasoning levels` : "No model selected"}</span></div>}>{(model) => <div class="effort-row"><span>Reasoning for {shortModelName(model())}</span><div><button classList={{ selected: !model().effort }} onClick={() => void effort(model(), null)}>default</button><For each={model().efforts!.filter((value) => value !== "none")}>{(value) => <button classList={{ selected: model().effort === value }} onClick={() => void effort(model(), value)}>{value}</button>}</For><Show when={model().efforts!.includes("none")}><button classList={{ selected: model().effort === "none" }} onClick={() => void effort(model(), "none")}>off</button></Show></div></div>}</Show></Show>
+      <footer class="picker-footer"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> use</span><span><Icon name="star" size={11} /> pin to top</span><button class="link-button" disabled={refreshing()} onClick={() => {
+        if (refreshing()) return;
+        setRefreshing(true);
+        void props.store.api.request("/v1/models/refresh", { method: "POST" })
+          .then(() => props.store.refresh())
+          .catch((error) => props.store.showStatus(error instanceof Error ? error.message : String(error)))
+          .finally(() => setRefreshing(false));
+      }}>{refreshing() ? "Refreshing…" : "Refresh list"}</button></footer>
     </section>
   </>;
 }

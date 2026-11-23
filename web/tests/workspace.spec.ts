@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openScreen } from "./nav";
 
 test("same-origin pairing, tools screen, space folders and streamed answer", async ({ page, isMobile }) => {
   let space = "default";
@@ -43,8 +44,7 @@ test("same-origin pairing, tools screen, space folders and streamed answer", asy
   await page.getByRole("button", { name: "Connect", exact: false }).click();
   await expect(page.getByText("Hello from SSE", { exact: true })).toBeVisible();
 
-  if (isMobile) await page.getByRole("button", { name: "Open sidebar" }).click();
-  await page.getByRole("navigation", { name: "Workspace", exact: true }).getByRole("button", { name: "Tools", exact: true }).click();
+  await openScreen(page, "Library", isMobile);
   await page.getByRole("tab", { name: "Apps", exact: true }).click();
   await page.getByRole("button", { name: "demo", exact: true }).click();
   await expect(page.getByRole("link", { name: "Launch app" })).toHaveAttribute("href", "http://127.0.0.1:5173/apps/demo-id/");

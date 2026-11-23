@@ -27,22 +27,31 @@ export function StudioView(props: { store: DugixStore; router: Router; path: str
   const [comment, setComment] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const api = props.store.api;
+  let loadGen = 0;
   async function load() {
+    const gen = ++loadGen;
     setError("");
-    try { setFile(await api.request<StudioFile>(`/v1/console/studio?path=${encodeURIComponent(props.path)}`)); setImages({}); setSlide(0); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    try {
+      const loaded = await api.request<StudioFile>(`/v1/console/studio?path=${encodeURIComponent(props.path)}`);
+      if (gen !== loadGen) return;
+      setFile(loaded); setImages({}); setSlide(0);
+    }
+    catch (reason) { if (gen === loadGen) setError(reason instanceof Error ? reason.message : String(reason)); }
   }
   createEffect(() => { props.path; props.store.state.snapshot?.active_space_id; void load(); });
-  async function render(id: string, width: number) {
+  async function render(id: string, width: number, gen: number) {
     const key = `${id}@${width}`;
     if (images()[key]) return;
-    try { const result = await api.request<{ data_url: string }>(`/v1/console/studio/slide?${new URLSearchParams({ path: props.path, id, width: String(width) })}`); setImages((previous) => ({ ...previous, [key]: result.data_url })); }
-    catch (reason) { setError(String(reason)); }
+    try {
+      const result = await api.request<{ data_url: string }>(`/v1/console/studio/slide?${new URLSearchParams({ path: props.path, id, width: String(width) })}`);
+      if (gen === loadGen) setImages((previous) => ({ ...previous, [key]: result.data_url }));
+    }
+    catch (reason) { if (gen === loadGen) setError(String(reason)); }
   }
-  createEffect(() => { const value = file(); if (value?.kind !== "deck" || !value.slides?.length) return; const current = value.slides[slide()]; if (current) void render(current.id, 1280); });
-  createEffect(() => { const value = file(); value?.slides?.forEach((entry) => void render(entry.id, 320)); });
+  createEffect(() => { const value = file(); const gen = loadGen; if (value?.kind !== "deck" || !value.slides?.length) return; const current = value.slides[slide()]; if (current) void render(current.id, 1280, gen); });
+  createEffect(() => { const value = file(); const gen = loadGen; value?.slides?.forEach((entry) => void render(entry.id, 320, gen)); });
   const onKey = (event: KeyboardEvent) => {
-    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement) return;
     const count = file()?.slides?.length ?? 0;
     if (event.key === "ArrowRight" || event.key === "PageDown") setSlide((value) => Math.min(count - 1, value + 1));
     if (event.key === "ArrowLeft" || event.key === "PageUp") setSlide((value) => Math.max(0, value - 1));
@@ -71,11 +80,11 @@ export function StudioView(props: { store: DugixStore; router: Router; path: str
   }
   async function duplicate() {
     const result = await post<{ path: string }>("duplicate", {});
-    if (result) props.router.go("tools", "library", result.path);
+    if (result) props.router.go("library", "documents", result.path);
   }
   async function remove() {
     if (!window.confirm(`Move “${file()?.title}” to the space's trash?`)) return;
-    if (await post("delete", {})) props.router.go("tools", "library");
+    if (await post("delete", {})) props.router.go("library", "documents");
   }
   async function sendComment(event: SubmitEvent) {
     event.preventDefault();
@@ -87,7 +96,7 @@ export function StudioView(props: { store: DugixStore; router: Router; path: str
   const rows = createMemo(() => parseCsv(file()?.csv ?? ""));
   return <div class="panel studio">
     <div class="panel-toolbar">
-      <div class="studio-title"><button class="icon-button" aria-label="Back to library" onClick={() => props.router.go("tools", "library")}><Icon name="chevron" size={14} class="flip" /></button><div><strong>{file()?.title ?? "Loading…"}</strong><small>{props.path}</small></div></div>
+      <div class="studio-title"><button class="icon-button" aria-label="Back to library" onClick={() => props.router.go("library", "documents")}><Icon name="chevron" size={14} class="flip" /></button><div><strong>{file()?.title ?? "Loading…"}</strong><small>{props.path}</small></div></div>
       <div class="toolbar-actions">
         <Show when={file()}><label class="inline-field">Export<select aria-label="Export format" disabled={busy()} onChange={(event) => { const value = event.currentTarget.value; event.currentTarget.value = ""; if (value) void exportAs(value); }}><option value="">as…</option><For each={file()!.formats}>{(format) => <option value={format}>{format.toUpperCase()}</option>}</For></select></label></Show>
         <button disabled={busy()} onClick={() => void rename()}>Rename</button>

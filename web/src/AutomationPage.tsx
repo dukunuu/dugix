@@ -19,7 +19,7 @@ export function AutomationPage(props: { store: DugixStore; router: Router; tab: 
   const tab = createMemo<AutomationTab>(() => tabs.some((item) => item.id === props.tab) ? props.tab as AutomationTab : "jobs");
   const current = () => tabs.find((item) => item.id === tab())!;
   return <section class="workspace-page management-page">
-    <PageHeader eyebrow="AUTOMATION" title={current().label} subtitle={current().hint} />
+    <PageHeader eyebrow="Automation" title={current().label} subtitle={current().hint} />
     <Tabs label="Automation" items={tabs} value={tab()} onChange={(value) => props.router.go("automation", value)} />
     <div class="tab-body">
       <Show when={tab() === "jobs"}><JobsPanel store={props.store} /></Show>

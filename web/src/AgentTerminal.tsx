@@ -10,6 +10,15 @@ function token(name: string, fallback: string) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
 }
 
+function readTermTheme() {
+  return {
+    background: token("--sunken", "#141416"),
+    foreground: token("--text", "#ededed"),
+    cursor: token("--accent", "#b8e86a"),
+    selectionBackground: token("--accent-mid", "rgba(184, 232, 106, 0.2)"),
+  };
+}
+
 /** A fleet agent's live terminal: the host's own screen model redrawn in
  * xterm, with keystrokes, paste and resizes going straight to the agent. */
 export function AgentTerminal(props: { store: DugixStore; id: number; onExit?: () => void }) {
@@ -17,21 +26,30 @@ export function AgentTerminal(props: { store: DugixStore; id: number; onExit?: (
   const [scrolled, setScrolled] = createSignal(0);
   const [error, setError] = createSignal("");
   const [focused, setFocused] = createSignal(false);
+  let disposeTerminal: (() => void) | undefined;
   onMount(() => {
     const term = new Terminal({
-      fontFamily: 'ui-monospace, SFMono-Regular, "DM Mono", Menlo, monospace',
+      fontFamily: '"JetBrains Mono", "SF Mono", "DM Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
       fontSize: 13,
       lineHeight: 1.15,
       cursorBlink: true,
       scrollback: 0,
       allowProposedApi: false,
-      theme: { background: token("--sunken", "#0c0e0f"), foreground: token("--text", "#e9e8e4"), cursor: token("--accent", "#d5ff64"), selectionBackground: "#5d713055" },
+      theme: readTermTheme(),
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
+
+    const applyTheme = () => { term.options.theme = readTermTheme(); };
+    const themeObserver = new MutationObserver(applyTheme);
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    const mediaQuery = window.matchMedia("(prefers-color-scheme: light)");
+    mediaQuery.addEventListener("change", applyTheme);
+
     let revision = "";
     let stopped = false;
+    let pollTimer = 0;
     let offset = 0;
     let size = "";
     const api = props.store.api;
@@ -59,12 +77,12 @@ export function AgentTerminal(props: { store: DugixStore; id: number; onExit?: (
       catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
       finally { sending = false; void flush(); }
     }
-    term.onData((data) => {
+    term.onData((data: string) => {
       if (offset) { offset = 0; setScrolled(0); }
       pending += data;
       void flush();
     });
-    term.attachCustomWheelEventHandler((event) => {
+    term.attachCustomWheelEventHandler((event: WheelEvent) => {
       offset = Math.max(0, offset + (event.deltaY < 0 ? 3 : -3));
       setScrolled(offset);
       void post("scroll", { rows: offset }).catch(() => undefined);
@@ -86,15 +104,25 @@ export function AgentTerminal(props: { store: DugixStore; id: number; onExit?: (
             setError("");
             if (!frame.alive) props.onExit?.();
           } catch (reason) {
-            setError(reason instanceof Error ? reason.message : String(reason));
+            if (!stopped) setError(reason instanceof Error ? reason.message : String(reason));
           }
         }
-        await new Promise((done) => setTimeout(done, focused() ? 120 : 300));
+        if (stopped) break;
+        await new Promise<void>((done) => { pollTimer = window.setTimeout(done, focused() ? 120 : 300); });
       }
     }
     void poll();
-    onCleanup(() => { stopped = true; observer.disconnect(); if (offset) void post("scroll", { rows: 0 }).catch(() => undefined); term.dispose(); });
+    disposeTerminal = () => {
+      stopped = true;
+      window.clearTimeout(pollTimer);
+      themeObserver.disconnect();
+      mediaQuery.removeEventListener("change", applyTheme);
+      observer.disconnect();
+      if (offset) void post("scroll", { rows: 0 }).catch(() => undefined);
+      term.dispose();
+    };
   });
+  onCleanup(() => disposeTerminal?.());
   return <div class="agent-terminal" classList={{ focused: focused() }}>
     <div class="agent-terminal-host" ref={host} aria-label="Agent terminal" />
     <Show when={scrolled()}><div class="terminal-note">Scrolled back {scrolled()} lines — type or scroll down to return</div></Show>

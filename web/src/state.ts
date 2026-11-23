@@ -1,3 +1,4 @@
+import { batch } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { DugixApi } from "./api";
 import type { CommandCatalog, ConsoleState, RichModel, RunResult, TreeSpace } from "./console";
@@ -18,10 +19,11 @@ interface State {
   messages: Record<string, Message[]>;
   loadingMessages: Record<string, boolean>;
   activeSessionId: string | null;
+  pendingUser: { sessionId: string | null; text: string } | null;
   drafts: Record<string, StreamDraft | undefined>;
   gate: Gate | null;
   research: { sessionId: string; update: ResearchEvent } | null;
-  researchBySession: Record<string, { update: ResearchEvent; receivedAt: number }>;
+  researchBySession: Record<string, { seq: number; events: { seq: number; update: ResearchEvent | null }[] }>;
   usage: UsageSnapshot | null;
   usageLoading: boolean;
   status: string;
@@ -42,31 +44,34 @@ interface State {
   consoleAvailable: boolean;
 }
 
-const initialState: State = {
-  snapshot: null,
-  messages: {},
-  loadingMessages: {},
-  activeSessionId: null,
-  drafts: {},
-  gate: null,
-  research: null,
-  researchBySession: {},
-  usage: null,
-  usageLoading: false,
-  status: "",
-  connection: "connecting",
-  error: null,
-  composerUpdate: null,
-  loginRequested: 0,
-  statusRevision: 0,
-  modelPickerRequested: 0,
-  tree: [],
-  recent: [],
-  console: null,
-  models: [],
-  commands: null,
-  consoleAvailable: true,
-};
+function createInitialState(): State {
+  return {
+    snapshot: null,
+    messages: {},
+    loadingMessages: {},
+    activeSessionId: null,
+    pendingUser: null,
+    drafts: {},
+    gate: null,
+    research: null,
+    researchBySession: {},
+    usage: null,
+    usageLoading: false,
+    status: "",
+    connection: "connecting",
+    error: null,
+    composerUpdate: null,
+    loginRequested: 0,
+    statusRevision: 0,
+    modelPickerRequested: 0,
+    tree: [],
+    recent: [],
+    console: null,
+    models: [],
+    commands: null,
+    consoleAvailable: true,
+  };
+}
 
 const wait = (milliseconds: number) =>
   new Promise<void>((resolve) => window.setTimeout(resolve, milliseconds));
@@ -82,18 +87,66 @@ function isUsage(value: unknown): value is Usage {
   return Boolean(value && typeof value === "object" && "total_tokens" in value);
 }
 
+/** Merge buffered early SSE tokens against a snapshot's task.buffer without duplicating overlaps. */
+function appendNonOverlappingTokens(existingBuffer: string, events: StreamEvent[]): StreamEvent[] {
+  const bufferedText = events
+    .map((event) => variant(event))
+    .filter((entry): entry is [string, unknown] => entry?.[0] === "Token")
+    .map(([, value]) => String(value ?? ""))
+    .join("");
+  if (!bufferedText || !existingBuffer) return events;
+  if (existingBuffer.endsWith(bufferedText)) {
+    return events.filter((event) => variant(event)?.[0] !== "Token");
+  }
+  if (bufferedText.startsWith(existingBuffer)) {
+    const rest = bufferedText.slice(existingBuffer.length);
+    const out = events.filter((event) => variant(event)?.[0] !== "Token");
+    if (rest) out.push({ Token: rest });
+    return out;
+  }
+  let overlap = 0;
+  const maxCheck = Math.min(existingBuffer.length, bufferedText.length);
+  for (let len = maxCheck; len > 0; len--) {
+    if (existingBuffer.endsWith(bufferedText.slice(0, len))) {
+      overlap = len;
+      break;
+    }
+  }
+  const rest = bufferedText.slice(overlap);
+  const out = events.filter((event) => variant(event)?.[0] !== "Token");
+  if (rest) out.push({ Token: rest });
+  return out;
+}
+
 export function createDugixStore(api: DugixApi) {
-  const [state, setState] = createStore<State>(initialState);
+  const [state, setState] = createStore<State>(createInitialState());
   let stopped = false;
-  let navigationGuard: (() => boolean) | undefined;
+  const navigationGuards = new Set<() => boolean>();
   let selectionInitialized = false;
   let eventsAbort: AbortController | undefined;
   let liveTimer = 0;
   let hostActive: string | null | undefined;
   let refreshVersion = 0;
   let streamVersion = 0;
+  let researchSeq = 0;
+  let pendingSendId = 0;
   const messageVersions = new Map<string, number>();
   const messageErrors = new Map<string, string>();
+  const pendingStreams = new Map<number, { events: StreamEvent[]; createdAt: number }>();
+
+  function canNavigate() {
+    for (const guard of navigationGuards) {
+      if (!guard()) return false;
+    }
+    return true;
+  }
+
+  function prunePendingStreams() {
+    const cutoff = Date.now() - 15_000;
+    for (const [id, entry] of pendingStreams) {
+      if (entry.createdAt < cutoff) pendingStreams.delete(id);
+    }
+  }
 
   async function refresh() {
     const version = ++refreshVersion;
@@ -103,6 +156,7 @@ export function createDugixStore(api: DugixApi) {
       if (version !== refreshVersion || stopped) return;
       if (state.snapshot && snapshot.active_space_id !== state.snapshot.active_space_id) {
         setState("activeSessionId", null);
+        setState("pendingUser", null);
         setState("gate", null);
         setState("research", null);
         setState("researchBySession", {});
@@ -110,25 +164,57 @@ export function createDugixStore(api: DugixApi) {
       }
       setState("snapshot", snapshot);
       const consoleRefresh = refreshConsole(snapshot);
+      const newTaskSessions = new Set<string>();
       for (const task of snapshot.tasks) {
-        if (task.buffer === undefined || !task.session_id || streams !== streamVersion) continue;
+        if (!task.session_id) continue;
         const existing = state.drafts[task.session_id];
-        if (existing?.taskId === task.id && existing.answer === task.buffer) continue;
-        setState("drafts", task.session_id, existing?.taskId === task.id ? { ...existing, answer: task.buffer, status: task.status } : {
-          taskId: task.id,
-          sessionId: task.session_id,
-          answer: task.buffer,
-          reasoning: "",
-          status: task.status,
-          tools: [],
-          usage: null,
-          done: false,
-          error: null,
-        });
+        const normalizedStatus = task.status === "streaming" && !task.buffer ? "" : task.status;
+        if (task.buffer !== undefined && streams === streamVersion) {
+          if (!existing || existing.taskId !== task.id) {
+            newTaskSessions.add(task.session_id);
+            setState("drafts", task.session_id, {
+              taskId: task.id,
+              sessionId: task.session_id,
+              answer: task.buffer,
+              reasoning: "",
+              status: normalizedStatus,
+              tools: [],
+              usage: null,
+              done: false,
+              error: null,
+            });
+          } else if (task.buffer.length > existing.answer.length || existing.status !== normalizedStatus) {
+            setState("drafts", task.session_id, {
+              ...existing,
+              answer: task.buffer.length > existing.answer.length ? task.buffer : existing.answer,
+              status: normalizedStatus,
+            });
+          }
+        } else if (!existing || existing.taskId !== task.id) {
+          newTaskSessions.add(task.session_id);
+        }
+        const pending = pendingStreams.get(task.id);
+        if (pending) {
+          pendingStreams.delete(task.id);
+          const eventsToReplay = appendNonOverlappingTokens(task.buffer ?? "", pending.events);
+          for (const buffered of eventsToReplay) streamDraft(task.id, buffered);
+        }
+      }
+      for (const [taskId, bucket] of [...pendingStreams.entries()]) {
+        if (!snapshot.tasks.some((task) => task.id === taskId)) {
+          const isFinished = bucket.events.some((event) => {
+            const kind = variant(event)?.[0];
+            return kind === "Done" || kind === "Error";
+          });
+          if (isFinished) {
+            pendingStreams.delete(taskId);
+            if (state.activeSessionId) void loadMessages(state.activeSessionId);
+          }
+        }
       }
       for (const [sessionId, draft] of Object.entries(state.drafts)) {
         if (draft && !snapshot.tasks.some((task) => task.id === draft.taskId)) {
-          void loadMessages(sessionId).then((loaded) => { if (loaded && state.drafts[sessionId]?.taskId === draft.taskId) setState("drafts", sessionId, undefined); });
+          void loadMessages(sessionId);
         }
       }
       // The host clearing its session (a new chat from any command path) clears ours too.
@@ -137,12 +223,15 @@ export function createDugixStore(api: DugixApi) {
       const active = cleared ? null : snapshot.active_session_id ?? (selectionInitialized ? state.activeSessionId : snapshot.sessions[0]?.id ?? null);
       const next = active && snapshot.sessions.some((session) => session.id === active) ? active : null;
       setState("activeSessionId", next);
+      if (state.pendingUser && state.pendingUser.sessionId === null && next) {
+        setState("pendingUser", "sessionId", next);
+      }
       selectionInitialized = true;
       // A fresh host has no selected session. Select the first existing one
       // so subsequent Send commands mutate the conversation the user sees.
       if (!snapshot.active_session_id && next) void api.command({ ResolveSession: { id: next } });
       setState("error", messageErrors.get(next ?? "") ?? null);
-      if (next && !state.messages[next]) void loadMessages(next);
+      if (next && (!state.messages[next] || newTaskSessions.has(next))) void loadMessages(next);
       await consoleRefresh;
     } catch (error) {
       setState("error", error instanceof Error ? error.message : String(error));
@@ -152,19 +241,36 @@ export function createDugixStore(api: DugixApi) {
   async function loadMessages(sessionId: string) {
     const version = (messageVersions.get(sessionId) ?? 0) + 1;
     messageVersions.set(sessionId, version);
+    const draftAtStart = state.drafts[sessionId];
+    const clearDraftTaskId =
+      draftAtStart &&
+      (draftAtStart.done || (state.snapshot && !state.snapshot.tasks.some((task) => task.id === draftAtStart.taskId)))
+        ? draftAtStart.taskId
+        : undefined;
     setState("loadingMessages", sessionId, true);
     try {
       const messages = await api.messages(sessionId);
       if (stopped || messageVersions.get(sessionId) !== version) return false;
-      setState("messages", sessionId, messages);
+      batch(() => {
+        setState("messages", sessionId, messages);
+        if (clearDraftTaskId !== undefined && state.drafts[sessionId]?.taskId === clearDraftTaskId) {
+          setState("drafts", sessionId, undefined);
+        }
+        if (state.pendingUser && state.pendingUser.sessionId === sessionId) {
+          const lastUser = [...messages].reverse().find((message) => message.role === "user");
+          if (lastUser && (lastUser.content === state.pendingUser.text || lastUser.content.endsWith(state.pendingUser.text))) {
+            setState("pendingUser", null);
+          }
+        }
+      });
       messageErrors.delete(sessionId);
-      setState("error", null);
+      if (sessionId === state.activeSessionId) setState("error", null);
       return true;
     } catch (error) {
       if (messageVersions.get(sessionId) === version) {
         const detail = error instanceof Error ? error.message : String(error);
         messageErrors.set(sessionId, detail);
-        setState("error", detail);
+        if (sessionId === state.activeSessionId) setState("error", detail);
       }
       return false;
     } finally {
@@ -177,8 +283,11 @@ export function createDugixStore(api: DugixApi) {
     const knownTask = state.snapshot?.tasks.find((task) => task.id === taskId);
     const sessionId = knownTask?.session_id ?? Object.values(state.drafts).find((draft) => draft?.taskId === taskId)?.sessionId;
     if (!sessionId) {
+      prunePendingStreams();
+      const bucket = pendingStreams.get(taskId) ?? { events: [], createdAt: Date.now() };
+      bucket.events.push(event);
+      pendingStreams.set(taskId, bucket);
       void refresh();
-      if (state.activeSessionId) void loadMessages(state.activeSessionId);
       return;
     }
     const existing = state.drafts[sessionId];
@@ -209,7 +318,7 @@ export function createDugixStore(api: DugixApi) {
     }
     setState("drafts", sessionId, { ...current, ...patch });
     if (kind === "Done" || kind === "Error") {
-      void loadMessages(sessionId).then((loaded) => { if (loaded && state.drafts[sessionId]?.taskId === taskId) setState("drafts", sessionId, undefined); });
+      void loadMessages(sessionId);
       void refresh();
     }
   }
@@ -221,6 +330,7 @@ export function createDugixStore(api: DugixApi) {
         setState("statusRevision", (value) => value + 1);
         break;
       case "composer_set":
+        setState("pendingUser", null);
         setState("composerUpdate", { text: event.payload, revision: (state.composerUpdate?.revision ?? 0) + 1 });
         setState("status", "draft restored");
         break;
@@ -249,8 +359,21 @@ export function createDugixStore(api: DugixApi) {
         if (event.payload) {
           const sessionId = event.payload[0];
           const update = event.payload[3];
+          if ("Stage" in update && /^sub-agent\s+\d+$/i.test(update.Stage.label)) break;
+          const seq = ++researchSeq;
+          const prev = state.researchBySession[sessionId]?.events ?? [];
+          const events = prev.length >= 64 ? [...prev.slice(-63), { seq, update }] : [...prev, { seq, update }];
           setState("research", { sessionId, update });
-          setState("researchBySession", sessionId, { update, receivedAt: Date.now() });
+          setState("researchBySession", sessionId, { seq, events });
+          if ("Done" in update) void refresh();
+        } else if (state.research) {
+          const sessionId = state.research.sessionId;
+          const seq = ++researchSeq;
+          const prev = state.researchBySession[sessionId]?.events ?? [];
+          const events = prev.length >= 64 ? [...prev.slice(-63), { seq, update: null }] : [...prev, { seq, update: null }];
+          setState("researchBySession", sessionId, { seq, events });
+          setState("research", null);
+          void refresh();
         }
         break;
       default:
@@ -315,14 +438,28 @@ export function createDugixStore(api: DugixApi) {
     while (!stopped) {
       eventsAbort = new AbortController();
       setState("connection", "connecting");
+      let openedAt = 0;
+      let gotEvent = false;
       try {
-        await api.events(eventsAbort.signal, handleEvent, () => {
-          setState("connection", "connected");
-          // Reconcile missed stage/gate/task state immediately after every
-          // reconnect; SSE is an update stream rather than durable storage.
-          void refresh();
-        });
-        delay = 500;
+        await api.events(
+          eventsAbort.signal,
+          (event) => {
+            gotEvent = true;
+            handleEvent(event);
+          },
+          () => {
+            openedAt = Date.now();
+            setState("connection", "connected");
+            // Reconcile missed stage/gate/task state immediately after every
+            // reconnect; SSE is an update stream rather than durable storage.
+            void refresh();
+          },
+        );
+        if (gotEvent || (openedAt > 0 && Date.now() - openedAt > 2000)) {
+          delay = 500;
+        } else {
+          delay = Math.min(delay * 2, 5000);
+        }
       } catch (error) {
         if (stopped) break;
         setState("connection", "offline");
@@ -339,10 +476,10 @@ export function createDugixStore(api: DugixApi) {
   }
 
   return {
-    canNavigate() { return navigationGuard?.() ?? true; },
+    canNavigate,
     guardNavigation(guard: () => boolean) {
-      navigationGuard = guard;
-      return () => { if (navigationGuard === guard) navigationGuard = undefined; };
+      navigationGuards.add(guard);
+      return () => { navigationGuards.delete(guard); };
     },
     api,
     state,
@@ -368,17 +505,36 @@ export function createDugixStore(api: DugixApi) {
       eventsAbort?.abort();
     },
     async command(command: unknown) {
-      if (command && typeof command === "object" && "SwitchSpace" in command && !(navigationGuard?.() ?? true)) return false;
+      if (command && typeof command === "object" && "SwitchSpace" in command && !canNavigate()) return false;
+      const sendText = command && typeof command === "object" && "Send" in command
+        ? String((command as { Send?: { text?: unknown } }).Send?.text ?? "")
+        : null;
+      const targetSession = state.activeSessionId;
+      const alreadyRunning = Boolean(targetSession && state.snapshot?.tasks.some((task) => task.session_id === targetSession));
+      let sendId: number | undefined;
+      if (sendText !== null && !alreadyRunning) {
+        sendId = ++pendingSendId;
+        setState("pendingUser", { sessionId: targetSession, text: sendText });
+      }
       try {
         if (command === "NewSession") {
           setState("activeSessionId", null);
+          setState("pendingUser", null);
           selectionInitialized = true;
         }
         await api.command(command);
         setState("error", null);
-        void refresh();
+        if (sendId !== undefined) {
+          await refresh();
+          const resolvedSession = state.activeSessionId ?? targetSession;
+          if (resolvedSession) await loadMessages(resolvedSession);
+          if (sendId === pendingSendId) setState("pendingUser", null);
+        } else {
+          void refresh();
+        }
         return true;
       } catch (error) {
+        if (sendId !== undefined && sendId === pendingSendId) setState("pendingUser", null);
         setState("error", error instanceof Error ? error.message : String(error));
         return false;
       }
@@ -409,11 +565,13 @@ export function createDugixStore(api: DugixApi) {
     async switchSpace(spaceId: string) {
       const space = state.tree.find((entry) => entry.id === spaceId);
       if (!space || spaceId === state.snapshot?.active_space_id) return true;
-      if (!(navigationGuard?.() ?? true)) return false;
+      if (!canNavigate()) return false;
+      setState("pendingUser", null);
       try { await api.command({ SwitchSpace: { name: space.name } }); setState("error", null); await refresh(); return true; }
       catch (error) { setState("error", error instanceof Error ? error.message : String(error)); return false; }
     },
     async openSession(spaceId: string, sessionId: string) {
+      setState("pendingUser", null);
       if (spaceId !== state.snapshot?.active_space_id) {
         const space = state.tree.find((entry) => entry.id === spaceId);
         if (!space) return;
@@ -437,6 +595,7 @@ export function createDugixStore(api: DugixApi) {
     openModelPicker() { setState("modelPickerRequested", (value) => value + 1); },
     showStatus(text: string) { setState("status", text); setState("statusRevision", (value) => value + 1); },
     async selectSession(sessionId: string) {
+      setState("pendingUser", null);
       setState("activeSessionId", sessionId);
       selectionInitialized = true;
       if (!state.messages[sessionId]) void loadMessages(sessionId);

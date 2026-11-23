@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openScreen } from "./nav";
 
 type RequestLog = { method: string; path: string; body: Record<string, unknown> };
 
@@ -39,8 +40,7 @@ async function connectResearch(page: Page, options: { selected: boolean; running
 // stays shut, and the nav button can never be clicked. The project's
 // `isMobile` flag is known up front, and `click()` waits on its own.
 async function openWorkspace(page: Page, isMobile: boolean, name: string) {
-  if (isMobile) await page.getByRole("button", { name: "Open sidebar" }).click();
-  await page.getByRole("navigation", { name: "Workspace", exact: true }).getByRole("button", { name, exact: true }).click();
+  await openScreen(page, name, isMobile);
 }
 
 test("research flow targets the selected session and exposes gate, steer, context and export", async ({ page, isMobile }) => {

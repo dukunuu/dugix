@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
-import { Portal } from "solid-js/web";
+import { Modal } from "./kit";
 import type { DugixStore } from "./state";
 import { Icon } from "./ui";
 
@@ -34,25 +34,22 @@ export function FolderPicker(props: { store: DugixStore; initial?: string | null
     return parts.map((name, index) => ({ name, path: `/${parts.slice(0, index + 1).join("/")}` }));
   });
   const shown = createMemo(() => (listing()?.entries ?? []).filter((entry) => entry.name.toLowerCase().includes(filter().toLowerCase())));
-  // A portal: the picker is often opened from inside another form or label.
-  return <Portal><div class="modal-backdrop" role="presentation" onClick={(event) => event.target === event.currentTarget && props.onClose()} onKeyDown={(event) => event.key === "Escape" && props.onClose()}>
-    <section class="modal folder-picker" role="dialog" aria-modal="true" aria-label={props.title ?? "Choose a folder"}>
-      <header><div><span class="eyebrow">ON THE HOST MACHINE</span><h2>{props.title ?? "Choose a folder"}</h2></div><button type="button" class="icon-button" aria-label="Close folder picker" onClick={props.onClose}><Icon name="close" /></button></header>
-      <div class="folder-bar">
-        <button type="button" class="icon-button" aria-label="Home folder" title="Home" onClick={() => void load(listing()?.home ?? "")}><Icon name="folder" size={15} /></button>
-        <button type="button" class="icon-button" aria-label="Parent folder" title="Up one level" disabled={!listing()?.parent} onClick={() => void load(listing()!.parent!)}><Icon name="chevron" size={14} class="flip" /></button>
-        <nav class="crumbs" aria-label="Path"><button type="button" onClick={() => void load("/")}>/</button><For each={crumbs()}>{(crumb) => <><button type="button" onClick={() => void load(crumb.path)}>{crumb.name}</button><span>/</span></>}</For></nav>
-      </div>
-      <div class="folder-path"><input aria-label="Folder path" value={typed()} onInput={(event) => setTyped(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void load(typed()); } }} placeholder="~/projects/app" spellcheck={false} /><button type="button" onClick={() => void load(typed())}>Go</button></div>
-      <div class="folder-tools"><label class="inline-search grow"><Icon name="search" size={13} /><input aria-label="Filter folders" placeholder="Filter" value={filter()} onInput={(event) => setFilter(event.currentTarget.value)} /></label><label class="check"><input type="checkbox" checked={hidden()} onChange={(event) => setHidden(event.currentTarget.checked)} /> Hidden</label></div>
-      <Show when={error()}><p class="error-banner" role="alert">{error()}</p></Show>
-      <div class="folder-list" role="listbox" aria-label="Folders">
-        <For each={shown()} fallback={<p class="picker-empty">{listing() ? "No subfolders here." : "Loading…"}</p>}>{(entry) => <button type="button" role="option" class="folder-row" onDblClick={() => props.onPick(entry.path)} onClick={() => void load(entry.path)}><Icon name="folder" size={15} /><span>{entry.name}</span><Show when={entry.git}><span class="badge accent">git</span></Show><Icon name="chevron" size={12} class="row-caret" /></button>}</For>
-        <Show when={listing()?.truncated}><p class="picker-empty">Showing the first 500 — type a path or filter.</p></Show>
-      </div>
-      <footer class="folder-foot"><code title={listing()?.path}>{listing()?.path}</code><Show when={listing()?.git}><span class="badge accent">git repository</span></Show><button type="button" onClick={props.onClose}>Cancel</button><button type="button" class="primary" disabled={!listing()} onClick={() => props.onPick(listing()!.path)}>Use this folder</button></footer>
-    </section>
-  </div></Portal>;
+  return <Modal open={true} onClose={props.onClose} title={props.title ?? "Choose a folder"} eyebrow="On the host machine" closeLabel="Close folder picker" class="folder-picker" footer={
+    <div class="folder-foot"><code title={listing()?.path}>{listing()?.path}</code><Show when={listing()?.git}><span class="badge accent">git repository</span></Show><button type="button" onClick={props.onClose}>Cancel</button><button type="button" class="primary" disabled={!listing()} onClick={() => props.onPick(listing()!.path)}>Use this folder</button></div>
+  }>
+    <div class="folder-bar">
+      <button type="button" class="icon-button" aria-label="Home folder" title="Home" onClick={() => void load(listing()?.home ?? "")}><Icon name="folder" size={15} /></button>
+      <button type="button" class="icon-button" aria-label="Parent folder" title="Up one level" disabled={!listing()?.parent} onClick={() => void load(listing()!.parent!)}><Icon name="chevron" size={14} class="flip" /></button>
+      <nav class="crumbs" aria-label="Path"><button type="button" onClick={() => void load("/")}>/</button><For each={crumbs()}>{(crumb) => <><button type="button" onClick={() => void load(crumb.path)}>{crumb.name}</button><span>/</span></>}</For></nav>
+    </div>
+    <div class="folder-path"><input aria-label="Folder path" value={typed()} onInput={(event) => setTyped(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void load(typed()); } }} placeholder="~/projects/app" spellcheck={false} /><button type="button" onClick={() => void load(typed())}>Go</button></div>
+    <div class="folder-tools"><label class="inline-search grow"><Icon name="search" size={13} /><input aria-label="Filter folders" placeholder="Filter" value={filter()} onInput={(event) => setFilter(event.currentTarget.value)} ref={(el) => queueMicrotask(() => el.focus())} /></label><label class="check"><input type="checkbox" checked={hidden()} onChange={(event) => setHidden(event.currentTarget.checked)} /> Hidden</label></div>
+    <Show when={error()}><p class="error-banner" role="alert">{error()}</p></Show>
+    <div class="folder-list" role="listbox" aria-label="Folders">
+      <For each={shown()} fallback={<p class="picker-empty">{listing() ? "No subfolders here." : "Loading…"}</p>}>{(entry) => <button type="button" role="option" class="folder-row" onDblClick={() => props.onPick(entry.path)} onClick={() => void load(entry.path)}><Icon name="folder" size={15} /><span>{entry.name}</span><Show when={entry.git}><span class="badge accent">git</span></Show><Icon name="chevron" size={12} class="row-caret" /></button>}</For>
+      <Show when={listing()?.truncated}><p class="picker-empty">Showing the first 500 — type a path or filter.</p></Show>
+    </div>
+  </Modal>;
 }
 
 /** A path field with a Browse button that opens the host folder picker. */

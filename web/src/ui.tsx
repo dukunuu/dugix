@@ -1,4 +1,4 @@
-import { For, Show, type JSX } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 
 /** One line-icon set (24px grid, stroke) so every screen speaks the same visual language. */
 const paths: Record<string, string> = {
@@ -35,6 +35,7 @@ const paths: Record<string, string> = {
   brain: "M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2h5c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3z",
   image: "M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9a1 1 0 1 0 0 .1",
   eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+  eyeOff: "M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a16.7 16.7 0 0 1-3.3 4.3M6.6 6.6C4 8.3 2 12 2 12s3.5 7 10 7a10.4 10.4 0 0 0 5.4-1.5",
   mask: "M3 9c3-2 6-2 9 0 3-2 6-2 9 0v2c0 4-3 6-5 6-2.5 0-3-2-4-2s-1.5 2-4 2c-2 0-5-2-5-6zM7.5 11.5h2M14.5 11.5h2",
   terminal: "M4 5h16v14H4zM7 9l3 3-3 3M12 15h5",
   sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M5 19l1.4-1.4M17.6 6.4L19 5",
@@ -45,6 +46,15 @@ const paths: Record<string, string> = {
   keyboard: "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10",
   plug: "M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4",
   queue: "M4 6h16M4 12h10M4 18h7M17 15l4 3-4 3z",
+  compose: "M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M17.6 3.4a2 2 0 0 1 2.9 2.9L12 14.8l-3.6.8.8-3.6z",
+  sidebar: "M4 5h16v14H4zM9.5 5v14",
+  help: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6M12 17v.5",
+  info: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v5.5M12 7.6v.4",
+  chevronDown: "M6 9l6 6 6-6",
+  arrowUp: "M12 19V5M6 11l6-6 6 6",
+  arrowDown: "M12 5v14M6 13l6 6 6-6",
+  refresh: "M20 4v5h-5M20 9a8 8 0 1 0 2 5.3",
+  bolt: "M13 3L5 13.5h6L10 21l8-10.5h-6z",
   globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9c-2.5-2.5-3.5-5.5-3.5-9s1-6.5 3.5-9z",
 };
 
@@ -54,15 +64,46 @@ export function Icon(props: { name: IconName; size?: number; class?: string; fil
   return <svg class={`icon ${props.class ?? ""}`} width={props.size ?? 16} height={props.size ?? 16} viewBox="0 0 24 24" fill={props.filled ? "currentColor" : "none"} stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={paths[props.name]} /></svg>;
 }
 
-export function PageHeader(props: { eyebrow: string; title: string; subtitle?: string; actions?: JSX.Element }) {
-  return <header class="page-header"><div><p class="eyebrow">{props.eyebrow}</p><h1>{props.title}</h1><Show when={props.subtitle}><p class="muted">{props.subtitle}</p></Show></div><Show when={props.actions}><div class="page-actions">{props.actions}</div></Show></header>;
+export function PageHeader(props: { eyebrow?: string; title: string; subtitle?: string; actions?: JSX.Element }) {
+  return <header class="page-header"><div><Show when={props.eyebrow}><p class="eyebrow">{props.eyebrow}</p></Show><h1>{props.title}</h1><Show when={props.subtitle}><p class="muted">{props.subtitle}</p></Show></div><Show when={props.actions}><div class="page-actions">{props.actions}</div></Show></header>;
 }
 
 export interface TabItem<T extends string> { id: T; label: string; icon?: IconName; hint?: string }
 
-/** Real tabs with roving selection; the parent owns which one is open. */
+/** Real tabs with roving focus (arrow keys, Home, End) and a sliding indicator; the parent owns which one is open. */
 export function Tabs<T extends string>(props: { label: string; items: TabItem<T>[]; value: T; onChange: (value: T) => void }) {
-  return <div class="tabs" role="tablist" aria-label={props.label}><For each={props.items}>{(item) => <button role="tab" aria-selected={props.value === item.id} classList={{ tab: true, selected: props.value === item.id }} title={item.hint} onClick={() => props.onChange(item.id)}><Show when={item.icon}><Icon name={item.icon!} size={15} /></Show><span>{item.label}</span></button>}</For></div>;
+  let list!: HTMLDivElement;
+  const [indicator, setIndicator] = createSignal({ left: 0, width: 0 });
+  const measure = () => {
+    const active = list?.querySelector<HTMLElement>(".tab.selected");
+    if (!active) { setIndicator({ left: 0, width: 0 }); return; }
+    setIndicator({ left: active.offsetLeft, width: active.offsetWidth });
+  };
+  createEffect(() => {
+    props.value;
+    props.items;
+    queueMicrotask(measure);
+  });
+  let observer: ResizeObserver | undefined;
+  onMount(() => {
+    measure();
+    observer = new ResizeObserver(measure);
+    observer.observe(list);
+  });
+  onCleanup(() => observer?.disconnect());
+  function onKey(event: KeyboardEvent) {
+    const index = props.items.findIndex((item) => item.id === props.value);
+    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    const next = event.key === "Home" ? 0 : event.key === "End" ? props.items.length - 1 : step ? (index + step + props.items.length) % props.items.length : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    props.onChange(props.items[next].id);
+    queueMicrotask(() => list.querySelectorAll<HTMLButtonElement>("[role=tab]")[next]?.focus());
+  }
+  return <div class="tabs" role="tablist" aria-label={props.label} ref={list} onKeyDown={onKey}>
+    <For each={props.items}>{(item) => <button role="tab" aria-selected={props.value === item.id} tabIndex={props.value === item.id ? 0 : -1} classList={{ tab: true, selected: props.value === item.id }} title={item.hint} onClick={() => props.onChange(item.id)}><Show when={item.icon}><Icon name={item.icon!} size={15} /></Show><span>{item.label}</span></button>}</For>
+    <span class="tab-indicator" aria-hidden="true" style={{ transform: `translateX(${indicator().left}px)`, width: `${indicator().width}px`, opacity: indicator().width > 0 ? 1 : 0 }} />
+  </div>;
 }
 
 export function Empty(props: { icon: IconName; title: string; children?: JSX.Element }) {

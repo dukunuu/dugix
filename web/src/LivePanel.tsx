@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createContext, createSignal, onCleanup, onMount, useContext, type JSX } from "solid-js";
+import { For, Match, Show, Switch, createContext, createEffect, createSignal, onCleanup, onMount, useContext, type JSX } from "solid-js";
 import { markdown } from "./markdown";
 import type { DugixStore } from "./state";
 import { Icon } from "./ui";
@@ -84,9 +84,13 @@ export function LivePanel(props: { store: DugixStore; program?: string; sessionI
   const [busy, setBusy] = createSignal(false);
   const motion = () => host?.motion() ?? true;
   let closed = false;
-  async function call(body: Json) {
+  let tickInFlight = false;
+  let pollInFlight = false;
+  let seq = 0;
+
+  async function call(body: Json, callSeq = seq) {
     const result = await props.store.api.request<PanelView>("/v1/console/panel", { method: "POST", body: JSON.stringify({ id, ...body }) });
-    if (closed) return;
+    if (closed || callSeq < seq) return;
     setView(result);
     if (result.copy) { try { await navigator.clipboard.writeText(result.copy); props.store.showStatus("Copied."); } catch { props.store.showStatus("Clipboard unavailable."); } }
     if (result.message) {
@@ -101,30 +105,41 @@ export function LivePanel(props: { store: DugixStore; program?: string; sessionI
     }
   }
   async function act(op: string, extra: Json = {}) {
-    if (busy() && op !== "tick" && op !== "poll") return;
-    if (op !== "tick" && op !== "poll") setBusy(true);
-    try { await call({ op, ...extra }); }
-    catch (error) { props.store.showStatus(error instanceof Error ? error.message : String(error)); }
-    finally { setBusy(false); }
+    const isTick = op === "tick";
+    const isPoll = op === "poll";
+    if (isTick) { if (tickInFlight) return; tickInFlight = true; }
+    else if (isPoll) { if (pollInFlight) return; pollInFlight = true; }
+    else { if (busy()) return; setBusy(true); }
+    const callSeq = isTick || isPoll ? seq : ++seq;
+    try { await call({ op, ...extra }, callSeq); }
+    catch (error) { if (!isTick && !isPoll) props.store.showStatus(error instanceof Error ? error.message : String(error)); }
+    finally {
+      if (isTick) tickInFlight = false;
+      else if (isPoll) pollInFlight = false;
+      else setBusy(false);
+    }
   }
+  let timer = 0;
+  let poll = 0;
   onMount(() => {
     const open = props.pinned ? { op: "open_pinned", pinned: props.pinned, motion: motion() } : { op: "open", program: props.program, session_id: props.sessionId ?? null, occurrence: props.occurrence ?? 0, motion: motion() };
-    call(open).catch((error) => setFailed(error instanceof Error ? error.message : String(error)));
-    const timer = window.setInterval(() => {
+    const openSeq = ++seq;
+    call(open, openSeq).catch((error) => setFailed(error instanceof Error ? error.message : String(error)));
+    timer = window.setInterval(() => {
       const value = view();
       if (!value || document.hidden) return;
       if (value.timers || (value.animating && motion())) void act("tick");
     }, 120);
-    const poll = window.setInterval(() => { const value = view(); if (value?.data && !document.hidden) void act("poll"); }, 1500);
-    onCleanup(() => { window.clearInterval(timer); window.clearInterval(poll); });
+    poll = window.setInterval(() => { const value = view(); if (value?.data && !document.hidden) void act("poll"); }, 1500);
   });
+  onCleanup(() => { window.clearInterval(timer); window.clearInterval(poll); });
   const handle = { pin };
   if (!props.pinned) { mounted.push(handle); onCleanup(() => { const at = mounted.indexOf(handle); if (at >= 0) mounted.splice(at, 1); }); }
   onCleanup(() => { closed = true; void props.store.api.request("/v1/console/panel", { method: "POST", body: JSON.stringify({ id, op: "close" }) }).catch(() => undefined); });
   async function pin(given?: string) {
     const name = given ?? window.prompt("Pin this panel as a mini-app. Name (a-z, 0-9, dashes):", "");
     if (name === null) return;
-    try { const result = await props.store.api.request<{ pinned: { name: string } }>("/v1/console/panel", { method: "POST", body: JSON.stringify({ id, op: "pin", name: name.trim() }) }); props.store.showStatus(`Pinned as ${result.pinned.name} · open it from Tools → Apps`); }
+    try { const result = await props.store.api.request<{ pinned: { name: string } }>("/v1/console/panel", { method: "POST", body: JSON.stringify({ id, op: "pin", name: name.trim() }) }); props.store.showStatus(`Pinned as ${result.pinned.name} · open it from Library → Apps`); }
     catch (error) { props.store.showStatus(error instanceof Error ? error.message : String(error)); }
   }
   function onKey(event: KeyboardEvent) {
@@ -155,6 +170,12 @@ const strings = (value: unknown) => (Array.isArray(value) ? value.map(s) : []);
 
 function Nodes(props: { nodes: Json[]; act: Act }) {
   return <For each={props.nodes}>{(node) => <NodeView node={node} act={props.act} />}</For>;
+}
+
+function SliderField(props: { node: Json; act: (op: string, extra?: Json) => void }) {
+  const [preview, setPreview] = createSignal<string | null>(null);
+  createEffect(() => { props.node.value; setPreview(null); });
+  return <label class="lp-field"><span>{s(props.node.label)} <output>{preview() ?? s(props.node.value)}</output></span><input type="range" min={n(props.node.min)} max={n(props.node.max)} step={n(props.node.step)} value={preview() ?? n(props.node.value)} onInput={(event) => setPreview(event.currentTarget.value)} onChange={(event) => props.act("slide", { fraction: (Number(event.currentTarget.value) - n(props.node.min)) / Math.max(n(props.node.max) - n(props.node.min), 1e-9) })} /></label>;
 }
 
 function NodeView(props: { node: Json; act: Act }): JSX.Element {
@@ -194,8 +215,8 @@ function NodeView(props: { node: Json; act: Act }): JSX.Element {
     <Match when={type() === "editor"}><label class="lp-field"><span>{s(node().label)}</span><textarea class="lp-editor" spellcheck={false} rows={n(node().rows)} value={s(node().value)} onChange={(event) => act("code", { value: event.currentTarget.value })} /></label></Match>
     <Match when={type() === "select"}><label class="lp-field inline"><span>{s(node().label)}</span><select value={s(node().value)} onChange={(event) => act("select", { value: event.currentTarget.value })}><For each={strings(node().options)}>{(option) => <option value={option}>{option}</option>}</For></select></label></Match>
     <Match when={type() === "stepper"}><div class="lp-field inline"><span>{s(node().label)}</span><div class="lp-stepper"><button aria-label={`Decrease ${s(node().label)}`} onClick={() => act("step", { forward: false })}>−</button><output>{s(node().value)}</output><button aria-label={`Increase ${s(node().label)}`} onClick={() => act("step", { forward: true })}>+</button></div></div></Match>
-    <Match when={type() === "slider"}><label class="lp-field"><span>{s(node().label)} <output>{s(node().value)}</output></span><input type="range" min={n(node().min)} max={n(node().max)} step={n(node().step)} value={n(node().value)} onChange={(event) => act("slide", { fraction: (Number(event.currentTarget.value) - n(node().min)) / Math.max(n(node().max) - n(node().min), 1e-9) })} /></label></Match>
-    <Match when={type() === "toggle"}><label class="lp-check"><input type="checkbox" class="switch" checked={Boolean(node().on)} onChange={() => act("toggle", { key: node().key })} /><span>{s(node().label)}</span></label></Match>
+    <Match when={type() === "slider"}><SliderField node={node()} act={act} /></Match>
+    <Match when={type() === "toggle"}><label class="lp-check"><input type="checkbox" role="switch" class="switch" checked={Boolean(node().on)} onChange={() => act("toggle", { key: node().key })} /><span>{s(node().label)}</span></label></Match>
     <Match when={type() === "checklist"}><div class="lp-checklist"><For each={list(node().items)}>{(item) => <label class="lp-check"><input type="checkbox" checked={Boolean(item.checked)} onChange={() => act("toggle", { key: item.key })} /><span>{s(item.label)}</span></label>}</For></div></Match>
     <Match when={type() === "rating"}><div class="lp-field inline"><span>{s(node().label)}</span><div class="lp-rating" role="radiogroup" aria-label={s(node().label)}><For each={Array.from({ length: n(node().max) }, (_, index) => index + 1)}>{(value) => <button role="radio" aria-checked={n(node().value) === value} aria-label={`${value}`} classList={{ on: n(node().value) >= value }} onClick={() => act("rate", { value })}><Icon name="star" size={15} filled={n(node().value) >= value} /></button>}</For></div></div></Match>
     <Match when={type() === "choice"}><fieldset class="lp-choice"><legend>{s(node().label)}</legend><For each={strings(node().options)}>{(option, index) => <button classList={{ chosen: node().value === option, right: node().value === option && node().correct === true, wrong: node().value === option && node().correct === false }} onClick={() => act("choose", { option: index() })}>{option}</button>}</For><Show when={node().correct === false && node().answer}><small>Answer: {s(node().answer)}</small></Show></fieldset></Match>
@@ -267,8 +288,21 @@ function ChartView(props: { node: Json }) {
 
 function PieView(props: { values: number[]; labels: string[] }) {
   const total = () => props.values.reduce((sum, value) => sum + Math.max(0, value), 0) || 1;
-  const slices = () => { let angle = -Math.PI / 2; return props.values.map((value, index) => { const sweep = (Math.max(0, value) / total()) * Math.PI * 2; const start = angle; angle += sweep; const x1 = 60 + 50 * Math.cos(start); const y1 = 60 + 50 * Math.sin(start); const x2 = 60 + 50 * Math.cos(angle); const y2 = 60 + 50 * Math.sin(angle); return { d: `M60,60 L${x1},${y1} A50,50 0 ${sweep > Math.PI ? 1 : 0} 1 ${x2},${y2} Z`, index, label: props.labels[index] ?? `${index + 1}`, value }; }); };
-  return <div class="lp-pie"><svg viewBox="0 0 120 120" role="img" aria-label="Pie chart"><For each={slices()}>{(slice) => <path d={slice.d} data-slice={slice.index % 6} />}</For></svg><ul><For each={slices()}>{(slice) => <li><i data-slice={slice.index % 6} />{slice.label} <span>{slice.value.toLocaleString()}</span></li>}</For></ul></div>;
+  const slices = () => {
+    let angle = -Math.PI / 2;
+    return props.values.map((value, index) => {
+      const sweep = (Math.max(0, value) / total()) * Math.PI * 2;
+      const start = angle;
+      angle += sweep;
+      const full = sweep >= Math.PI * 2 - 1e-4;
+      const x1 = 60 + 50 * Math.cos(start);
+      const y1 = 60 + 50 * Math.sin(start);
+      const x2 = 60 + 50 * Math.cos(angle);
+      const y2 = 60 + 50 * Math.sin(angle);
+      return { full, d: `M60,60 L${x1},${y1} A50,50 0 ${sweep > Math.PI ? 1 : 0} 1 ${x2},${y2} Z`, index, label: props.labels[index] ?? `${index + 1}`, value };
+    });
+  };
+  return <div class="lp-pie"><svg viewBox="0 0 120 120" role="img" aria-label="Pie chart"><For each={slices()}>{(slice) => slice.full ? <circle cx="60" cy="60" r="50" data-slice={slice.index % 6} /> : <path d={slice.d} data-slice={slice.index % 6} />}</For></svg><ul><For each={slices()}>{(slice) => <li><i data-slice={slice.index % 6} />{slice.label} <span>{slice.value.toLocaleString()}</span></li>}</For></ul></div>;
 }
 
 function HeatmapView(props: { node: Json }) {

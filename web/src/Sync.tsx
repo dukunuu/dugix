@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onMount } from "solid-js";
+import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
 import { DugixApi } from "./api";
 import { forgetDevice, knownDevices, type KnownDevice } from "./devices";
 import type { DugixStore } from "./state";
@@ -23,21 +23,24 @@ export function SyncPage(props: { store: DugixStore }) {
   const [status, setStatus] = createSignal("");
   const [error, setError] = createSignal("");
   const [warnings, setWarnings] = createSignal<string[]>([]);
+  let disposed = false;
+  onCleanup(() => { disposed = true; });
   async function refresh() {
-    try { setState(await props.store.api.request<SyncState>("/v1/sync/state")); }
-    catch (error) { setError(String(error)); }
+    try { const next = await props.store.api.request<SyncState>("/v1/sync/state"); if (!disposed) setState(next); }
+    catch (error) { if (!disposed) setError(String(error)); }
   }
   onMount(() => void refresh());
   function choose(device: KnownDevice) { setUrl(device.url); setToken(device.token ?? ""); }
   async function transfer(from: DugixApi, to: DugixApi, files: FileChange[]) {
     for (const [index, file] of files.entries()) {
+      if (disposed) return;
       setStatus(`Transferring ${index + 1}/${files.length}: ${file.name}`);
       const query = new URLSearchParams({ space_id: file.space_id, name: file.name, hash: file.hash });
       try {
         try { await to.binary(`/v1/sync/blob?${query}`); continue; } catch { /* Missing or outdated destination blob. */ }
         const blob = await from.binary(`/v1/sync/blob?${query}`);
         await to.request(`/v1/sync/blob?${query}`, { method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: blob });
-      } catch (error) { setWarnings((previous) => [...previous, `${file.name}: ${String(error)}`]); }
+      } catch (error) { if (!disposed) setWarnings((previous) => [...previous, `${file.name}: ${String(error)}`]); }
     }
   }
   async function sync() {
@@ -46,8 +49,10 @@ export function SyncPage(props: { store: DugixStore }) {
     try {
       const peer = new DugixApi(url().trim(), token().trim());
       const [local, remote] = await Promise.all([props.store.api.request<SyncState>("/v1/sync/state"), peer.request<SyncState>("/v1/sync/state")]);
+      if (disposed) return;
       if (local.device_id === remote.device_id) throw new Error("Choose a different host to sync with.");
       const outgoing = await props.store.api.request<Changeset>(`/v1/sync?peer_id=${encodeURIComponent(remote.device_id)}`);
+      if (disposed) return;
       setStatus("Merging changes…");
       const incoming = await peer.request<Changeset>("/v1/sync", { method: "POST", body: JSON.stringify(outgoing) });
       const ack = await props.store.api.request<Changeset>("/v1/sync", { method: "POST", body: JSON.stringify(incoming) });
@@ -60,16 +65,17 @@ export function SyncPage(props: { store: DugixStore }) {
       await transfer(props.store.api, peer, localFiles.files.filter((file) => remoteHashes.get(`${file.space_id}/${file.name}`) === file.hash));
       await transfer(peer, props.store.api, remoteFiles.files);
       await peer.request("/v1/sync", { method: "POST", body: JSON.stringify(ack) });
+      if (disposed) return;
       setStatus(warnings().length ? "Metadata merged. Some files could not be transferred; details below." : "Sync complete.");
       await refresh(); await props.store.refresh();
-    } catch (error) { setError(String(error)); setStatus("Sync stopped. You can retry safely."); }
-    finally { setBusy(false); }
+    } catch (error) { if (!disposed) { setError(String(error)); setStatus("Sync stopped. You can retry safely."); } }
+    finally { if (!disposed) setBusy(false); }
   }
   async function exportBundle() {
     setBusy(true); setError("");
-    try { saveBlob(await props.store.api.binary("/v1/sync/bundle"), "dugix-sync.zip"); setStatus("Sync bundle downloaded."); }
-    catch (error) { setError(String(error)); }
-    finally { setBusy(false); }
+    try { saveBlob(await props.store.api.binary("/v1/sync/bundle"), "dugix-sync.zip"); if (!disposed) setStatus("Sync bundle downloaded."); }
+    catch (error) { if (!disposed) setError(String(error)); }
+    finally { if (!disposed) setBusy(false); }
   }
   async function importBundle(file: File) {
     if (!window.confirm(`Merge the sessions, settings, deletions and files in ${file.name} into this host?`)) return;
@@ -78,10 +84,11 @@ export function SyncPage(props: { store: DugixStore }) {
       if (file.size > 64 * 1024 * 1024) throw new Error("Bundles must be 64 MiB or smaller.");
       const reply = await props.store.api.binary("/v1/sync/bundle", { method: "POST", body: file, headers: { "Content-Type": "application/zip" } });
       saveBlob(reply, "dugix-sync-reply.zip");
+      if (disposed) return;
       setStatus("Bundle merged. Import the downloaded reply on the sending host to complete the exchange.");
       await refresh(); await props.store.refresh();
-    } catch (error) { setError(String(error)); }
-    finally { setBusy(false); }
+    } catch (error) { if (!disposed) setError(String(error)); }
+    finally { if (!disposed) setBusy(false); }
   }
   return <div class="sync-page"><div class="section-head"><Icon name="globe" size={16} /><div><h2>Sync and devices</h2><p class="muted small">{state()?.device_name} · {state()?.device_id}</p></div></div><p class="muted small">Sync merges all spaces using the host's conflict rules. Provider credentials stay on each host.</p>
     <Show when={error()}><p class="error-banner" role="alert">{error()}</p></Show><Show when={status()}><p role="status" class="muted small">{status()}</p></Show>

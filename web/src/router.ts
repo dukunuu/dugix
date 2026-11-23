@@ -1,13 +1,17 @@
 import { createSignal } from "solid-js";
 
 /** Screens of the browser console; each has a stable hash so it can be linked and restored. */
-export type Screen = "chat" | "space" | "tools" | "automation" | "agents" | "research" | "settings";
+export type Screen = "chat" | "space" | "library" | "usage" | "automation" | "agents" | "research" | "settings";
 export interface Route { screen: Screen; params: string[] }
 
-const screens: Screen[] = ["chat", "space", "tools", "automation", "agents", "research", "settings"];
+const screens: Screen[] = ["chat", "space", "library", "usage", "automation", "agents", "research", "settings"];
+/** Older links: the Tools screen became the Library, and its usage tabs moved to Usage. */
+const legacy: Record<string, string[]> = { tools: ["library"], "tools/usage": ["usage"], "tools/harness": ["usage", "health"], "tools/library": ["library", "documents"] };
 
 export function parseRoute(hash: string): Route {
-  const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map((part) => { try { return decodeURIComponent(part); } catch { return part; } });
+  let parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map((part) => { try { return decodeURIComponent(part); } catch { return part; } });
+  const old = legacy[parts.slice(0, 2).join("/")] ?? (parts[0] === "tools" ? legacy.tools : undefined);
+  if (old) parts = [...old, ...parts.slice(legacy[parts.slice(0, 2).join("/")] ? 2 : 1)];
   const screen = screens.find((value) => value === parts[0]) ?? "chat";
   return { screen, params: screen === parts[0] ? parts.slice(1) : [] };
 }

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openScreen } from "./nav";
 
 const settings = {
   show_stats: true,
@@ -32,8 +33,7 @@ async function connect(page: Page) {
 }
 
 async function openWorkspacePage(page: Page, name: string, isMobile: boolean) {
-  if (isMobile) await page.getByRole("button", { name: "Open sidebar" }).click();
-  await page.getByRole("navigation", { name: "Workspace", exact: true }).getByRole("button", { name, exact: true }).click();
+  await openScreen(page, name, isMobile);
 }
 
 function snapshot() {
@@ -77,7 +77,7 @@ test("settings save only sends changed values and login keeps provider keys writ
 
   await connect(page);
   await openWorkspacePage(page, "Settings", isMobile);
-  await expect(page.locator("h1").filter({ hasText: "Settings" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
   await expect(page.getByLabel("LangSearch key")).toHaveValue("");
   await page.getByLabel("Answer length").selectOption("concise");
   await page.getByRole("button", { name: "Save settings" }).click();
