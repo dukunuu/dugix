@@ -54,7 +54,6 @@ pub enum Kind {
     Claude,
     Codex,
     Pi,
-    OpenCode,
     Agy,
 }
 
@@ -65,14 +64,25 @@ pub fn isolates(dir: &std::path::Path) -> bool {
 }
 
 impl Kind {
-    pub const ALL: [Self; 5] = [
-        Self::Claude,
-        Self::Codex,
-        Self::Pi,
-        Self::OpenCode,
-        Self::Agy,
-    ];
-    pub const NAMES: &[&str] = &["claude", "codex", "pi", "opencode", "agy"];
+    pub const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::Pi, Self::Agy];
+    pub const NAMES: &[&str] = &["claude", "codex", "pi", "agy"];
+
+    /// The CLIs whose program is on this process's `PATH` — the same lookup
+    /// a launch uses — so pickers offer only what can actually start.
+    #[must_use]
+    pub fn installed() -> Vec<Self> {
+        Self::installed_in(&std::env::var_os("PATH").unwrap_or_default())
+    }
+
+    /// [`Self::installed`] against an explicit `PATH` value.
+    #[must_use]
+    pub fn installed_in(path: &std::ffi::OsStr) -> Vec<Self> {
+        let dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
+        Self::ALL
+            .into_iter()
+            .filter(|kind| dirs.iter().any(|dir| is_program(&dir.join(kind.name()))))
+            .collect()
+    }
 
     /// The program's name, which is also what the user and the model call it.
     #[must_use]
@@ -81,7 +91,6 @@ impl Kind {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Pi => "pi",
-            Self::OpenCode => "opencode",
             Self::Agy => "agy",
         }
     }
@@ -100,7 +109,6 @@ impl Kind {
             Self::Claude => &["--permission-mode", "auto"],
             // This selects workspace-write itself and conflicts with --sandbox.
             Self::Codex => &["--approve-for-me"],
-            Self::OpenCode => &["--auto"],
             // Auto already enables Antigravity's terminal sandbox.
             Self::Agy => &["--mode=auto"],
             Self::Pi => &[],
@@ -124,13 +132,27 @@ impl Kind {
         if prompt.is_empty() {
             return argv;
         }
-        match self {
-            Self::OpenCode => argv.push("--prompt".into()),
-            Self::Agy => argv.push("--prompt-interactive".into()),
-            _ => {}
+        if self == Self::Agy {
+            argv.push("--prompt-interactive".into());
         }
         argv.push(prompt.to_string());
         argv
+    }
+}
+
+/// Whether `path` is a program a launch could run.
+fn is_program(path: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        ["exe", "cmd", "bat"]
+            .iter()
+            .any(|ext| path.with_extension(ext).is_file())
     }
 }
 

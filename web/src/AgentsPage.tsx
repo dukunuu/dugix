@@ -5,7 +5,7 @@ import { FolderField } from "./FolderPicker";
 import type { DugixStore } from "./state";
 import { Badge, Empty, Icon, Tabs } from "./ui";
 
-const kindLabels: Record<string, string> = { claude: "Claude Code", codex: "Codex", pi: "Pi", opencode: "OpenCode", agy: "Antigravity" };
+const kindLabels: Record<string, string> = { claude: "Claude Code", codex: "Codex", pi: "Pi", agy: "Antigravity" };
 type Row = AgentRow & { changes?: string | null; check?: { label: string; running: boolean; passed: boolean; tail: string } | null };
 
 /** The fleet board: agent CLIs and your own shells, each with its live
@@ -13,7 +13,7 @@ type Row = AgentRow & { changes?: string | null; check?: { label: string; runnin
  * the host machine. */
 export function AgentsPage(props: { store: DugixStore }) {
   const [agents, setAgents] = createSignal<Row[]>();
-  const [kinds, setKinds] = createSignal<string[]>(["claude", "codex", "pi", "opencode", "agy"]);
+  const [kinds, setKinds] = createSignal<string[]>([]);
   const [defaultCwd, setDefaultCwd] = createSignal("");
   const [selected, setSelected] = createSignal<number>();
   const [starting, setStarting] = createSignal<"agent" | "shell">();
@@ -88,7 +88,7 @@ function DiffView(props: { text: string }) {
 }
 
 function StartDialog(props: { store: DugixStore; mode: "agent" | "shell"; kinds: string[]; defaultCwd: string; onClose: () => void; onStarted: (id: number | null) => void }) {
-  const [kind, setKind] = createSignal(props.kinds[0] ?? "claude");
+  const [kind, setKind] = createSignal(props.kinds[0] ?? "");
   const [prompt, setPrompt] = createSignal("");
   const [cwd, setCwd] = createSignal(props.defaultCwd);
   const [role, setRole] = createSignal("");
@@ -111,6 +111,7 @@ function StartDialog(props: { store: DugixStore; mode: "agent" | "shell"; kinds:
       <header><div><span class="eyebrow">FLEET</span><h2>{props.mode === "shell" ? "Open a shell" : "Start an agent"}</h2></div><button type="button" class="icon-button" aria-label="Close" onClick={props.onClose}><Icon name="close" /></button></header>
       <div class="modal-body start-body">
         <Show when={props.mode === "agent"}>
+          <Show when={props.kinds.length === 0}><p class="error-banner" role="alert">No agent CLI found on the host's PATH (claude, codex, pi, agy). Install one, or open a shell instead.</p></Show>
           <div class="kind-picker" role="radiogroup" aria-label="Agent"><For each={props.kinds}>{(value) => <button type="button" role="radio" aria-checked={kind() === value} classList={{ selected: kind() === value }} onClick={() => setKind(value)}><Icon name="agents" size={15} />{kindLabels[value] ?? value}</button>}</For></div>
           <label class="field">Task<textarea required rows={4} value={prompt()} onInput={(event) => setPrompt(event.currentTarget.value)} placeholder="What should it do?" ref={(element) => queueMicrotask(() => element.focus())} /></label>
         </Show>
@@ -123,7 +124,7 @@ function StartDialog(props: { store: DugixStore; mode: "agent" | "shell"; kinds:
         <label class="check"><input type="checkbox" checked={isolate()} onChange={(event) => setIsolate(event.currentTarget.checked)} /> Own git worktree and branch when the folder is a repository</label>
         <Show when={error()}><p class="error-banner" role="alert">{error()}</p></Show>
       </div>
-      <footer class="form-actions modal-foot"><button type="button" onClick={props.onClose}>Cancel</button><button class="primary" type="submit" disabled={busy() || (props.mode === "agent" && !prompt().trim())}>{busy() ? "Starting…" : props.mode === "shell" ? "Open shell" : "Start"}</button></footer>
+      <footer class="form-actions modal-foot"><button type="button" onClick={props.onClose}>Cancel</button><button class="primary" type="submit" disabled={busy() || (props.mode === "agent" && (!prompt().trim() || !kind()))}>{busy() ? "Starting…" : props.mode === "shell" ? "Open shell" : "Start"}</button></footer>
     </form>
   </div>;
 }

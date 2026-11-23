@@ -111,7 +111,9 @@ impl Field {
 /// The new-agent form: which CLI, and optionally what to start it on, its
 /// role, on which model, and whether it gets its own worktree.
 pub struct Launcher {
-    /// Index into [`Kind::ALL`].
+    /// The agent CLIs on offer: those installed when the form opened.
+    pub kinds: Vec<Kind>,
+    /// Index into `kinds`; one past the end is the shell tab.
     pub kind: usize,
     pub job: String,
     /// Its part in the team; empty is none.
@@ -130,6 +132,7 @@ pub struct Launcher {
 impl Default for Launcher {
     fn default() -> Self {
         Self {
+            kinds: offered_kinds(),
             kind: 0,
             job: String::new(),
             role: String::new(),
@@ -145,14 +148,38 @@ impl Default for Launcher {
 /// The launcher's last tab: the user's shell, running any command.
 const SHELL: &str = "shell";
 
+/// The agent CLIs the form offers: only those found on `PATH`. Tests see
+/// every kind so they don't depend on what the machine has installed.
+fn offered_kinds() -> Vec<Kind> {
+    if cfg!(test) {
+        Kind::ALL.to_vec()
+    } else {
+        Kind::installed()
+    }
+}
+
 impl Launcher {
     /// Whether the shell tab is picked rather than an agent CLI.
-    const fn is_shell(&self) -> bool {
-        self.kind >= Kind::ALL.len()
+    fn is_shell(&self) -> bool {
+        self.chosen().is_none()
+    }
+
+    /// What to say when no agent CLI was found, so only the shell is on offer.
+    fn missing_note(&self) -> String {
+        if self.kinds.is_empty() {
+            format!("No agent CLI found on PATH ({}). ", Kind::NAMES.join(", "))
+        } else {
+            String::new()
+        }
+    }
+
+    /// The agent CLI picked, or `None` on the shell tab.
+    fn chosen(&self) -> Option<Kind> {
+        self.kinds.get(self.kind).copied()
     }
 
     fn can_skip_approvals(&self) -> bool {
-        self.isolate && Kind::ALL.get(self.kind) == Some(&Kind::Agy)
+        self.isolate && self.chosen() == Some(Kind::Agy)
     }
 
     /// Move typing to the next field, skipping the model a shell has none of.
@@ -478,7 +505,12 @@ fn render_launcher(f: &mut Frame, app: &AppView, launcher: &Launcher) {
         },
         app,
     );
-    let names: Vec<&str> = Kind::NAMES.iter().copied().chain([SHELL]).collect();
+    let names: Vec<&str> = launcher
+        .kinds
+        .iter()
+        .map(|kind| kind.name())
+        .chain([SHELL])
+        .collect();
     let inner = chrome::render_tabs(f, inner, &names, launcher.kind, &app.theme);
     let shell = launcher.is_shell();
     let inner = chrome::render_field(
@@ -518,13 +550,14 @@ fn render_launcher(f: &mut Frame, app: &AppView, launcher: &Launcher) {
         .map(|home| format!(" for {}", project_name(&home)))
         .unwrap_or_default();
     let text = if shell {
+        let missing = launcher.missing_note();
         let place = if launcher.isolate {
             "on its own branch and worktree when this is a git repository, so what it changes waits for your review (d) and merge (m)"
         } else {
             "directly in your tree"
         };
         format!(
-            "Opens your shell{project} in its own terminal, {place}, and runs the command there; it stays a shell when the command ends. Only you type into it — the model can read it but not run anything in it."
+            "{missing}Opens your shell{project} in its own terminal, {place}, and runs the command there; it stays a shell when the command ends. Only you type into it — the model can read it but not run anything in it."
         )
     } else if launcher.skip_approvals {
         "Approvals off for this launch. agy can act without asking. A worktree is not a security sandbox. Only you can steer it.".to_string()
@@ -536,7 +569,7 @@ fn render_launcher(f: &mut Frame, app: &AppView, launcher: &Launcher) {
         };
         format!(
             "Opens {}{project} in its own terminal, {place}. You type straight into it, and Ctrl+] brings you back to the board. It works under its own login and permissions.",
-            Kind::NAMES[launcher.kind]
+            launcher.chosen().map_or(SHELL, Kind::name)
         )
     };
     let (text, color) = match &launcher.error {
@@ -1327,7 +1360,7 @@ fn launcher_key(app: &mut AppView, key: KeyEvent) {
     let Some(launcher) = app.fleet_view.launcher.as_mut() else {
         return;
     };
-    let kinds = Kind::ALL.len() + 1;
+    let kinds = launcher.kinds.len() + 1;
     match key.code {
         KeyCode::Left | KeyCode::BackTab | KeyCode::Right | KeyCode::Tab => {
             let back = matches!(key.code, KeyCode::Left | KeyCode::BackTab);
@@ -1367,20 +1400,20 @@ fn launcher_key(app: &mut AppView, key: KeyEvent) {
             let Some(launcher) = app.fleet_view.launcher.as_ref() else {
                 return;
             };
-            let action = if launcher.is_shell() {
-                FleetAction::Shell {
-                    command: launcher.job.trim().to_string(),
-                    isolate: launcher.isolate,
-                    role: text(&launcher.role),
-                    cwd,
-                }
-            } else {
+            let action = if let Some(kind) = launcher.chosen() {
                 FleetAction::Start {
-                    kind: Kind::ALL[launcher.kind],
+                    kind,
                     prompt: launcher.job.trim().to_string(),
                     model: text(&launcher.model),
                     isolate: launcher.isolate,
                     skip_approvals: launcher.skip_approvals,
+                    role: text(&launcher.role),
+                    cwd,
+                }
+            } else {
+                FleetAction::Shell {
+                    command: launcher.job.trim().to_string(),
+                    isolate: launcher.isolate,
                     role: text(&launcher.role),
                     cwd,
                 }
@@ -1520,7 +1553,7 @@ mod tests {
         open(&mut app, Section::Fleet);
         let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
         assert!(!screen(&app, 110, 30).contains("approvals"));
-        while Kind::ALL[app.fleet_view.launcher.as_ref().unwrap().kind] != Kind::Agy {
+        while app.fleet_view.launcher.as_ref().unwrap().chosen() != Some(Kind::Agy) {
             handle_key(&mut app, key(KeyCode::Right)).unwrap();
         }
         assert!(screen(&app, 110, 30).contains("approvals"));
@@ -1538,6 +1571,21 @@ mod tests {
         assert!(!screen(&app, 110, 30).contains("Approvals off"));
     }
 
+    #[test]
+    fn the_launcher_offers_only_the_shell_when_no_agent_cli_is_installed() {
+        let mut app = crate::ui::popups::tests::test_app();
+        open(&mut app, Section::Fleet);
+        app.fleet_view.launcher.as_mut().unwrap().kinds = vec![Kind::Codex];
+        let form = screen(&app, 110, 30);
+        assert!(form.contains("codex") && !form.contains("claude"), "{form}");
+        app.fleet_view.launcher.as_mut().unwrap().kinds.clear();
+        let form = screen(&app, 160, 40);
+        assert!(form.contains("No agent CLI found on PATH"), "{form}");
+        assert!(form.contains("Opens your shell"), "{form}");
+        handle_key(&mut app, key(KeyCode::Right)).unwrap();
+        assert!(app.fleet_view.launcher.as_ref().unwrap().is_shell());
+    }
+
     #[tokio::test]
     async fn the_board_lists_agents_blocked_first_and_attaching_types_into_one() {
         let mut app = crate::ui::popups::tests::test_app();
@@ -1550,7 +1598,7 @@ mod tests {
         open(&mut app, Section::Fleet);
         let form = screen(&app, 110, 30);
         assert!(
-            form.contains("New agent") && form.contains("opencode") && form.contains("agy"),
+            form.contains("New agent") && form.contains("pi") && form.contains("agy"),
             "{form}"
         );
         assert!(form.contains("Opens claude in its own terminal"), "{form}");
