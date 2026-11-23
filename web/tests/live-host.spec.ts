@@ -77,15 +77,18 @@ test.describe("live host", () => {
     await expect.poll(async () => (await (await fetch(`${base}/v1/console/state`, { headers: { Authorization: `Bearer ${TOKEN}` } })).json()).harpoon[2]).not.toBeNull();
     await composer.fill("/vim off");
     await composer.press("Enter");
-    await expect(page.getByText("INSERT", { exact: true })).toHaveCount(0);
+    await expect.poll(async () => (await (await fetch(`${base}/v1/console/state`, { headers: { Authorization: `Bearer ${TOKEN}` } })).json()).keymap).toBe("standard");
+    // With vim keys off, Esc no longer switches the composer to normal mode.
+    await composer.press("Escape");
+    await expect(page.getByText("NORMAL", { exact: true })).toHaveCount(0);
 
-    // The studio renders the deck's slides with the host's renderer.
+    // "Open in studio" runs the desktop studio itself beside the page, on the real deck.
     await openScreen(page, "Library");
     await page.getByRole("tab", { name: "Documents" }).click();
     await page.getByRole("button", { name: "Open in studio" }).click();
-    const slide = page.getByRole("img", { name: /^Slide 1/ });
-    await expect(slide).toBeVisible({ timeout: 20000 });
-    expect(await slide.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(300);
+    const studio = page.frameLocator('iframe[title^="Studio"]');
+    await expect(studio.locator("#canvas")).toContainText("A better story", { timeout: 20000 });
+    await page.getByRole("button", { name: "Close studio" }).click();
     expect(errors).toEqual([]);
   });
 });

@@ -43,8 +43,13 @@ test.describe("every terminal command on a real host", () => {
     await page.getByLabel("Host token").fill(TOKEN);
     await page.getByRole("button", { name: "Connect", exact: false }).click();
     await expect(page.getByPlaceholder("Ask Dugix anything…")).toBeVisible();
-    // Vim keys default on, as in the terminal; the composer starts in insert mode.
-    await expect(page.getByText("INSERT", { exact: true })).toBeVisible();
+    // Vim keys default on, as in the terminal; the composer starts in insert mode,
+    // which types as usual, and Esc switches to normal mode.
+    await expect.poll(async () => (await state()).keymap).toBe("vim");
+    await page.getByPlaceholder("Ask Dugix anything…").press("Escape");
+    await expect(page.getByText("NORMAL", { exact: true })).toBeVisible();
+    await page.getByPlaceholder("Ask Dugix anything…").press("i");
+    await expect(page.getByText("NORMAL", { exact: true })).toHaveCount(0);
 
     await check("model", async () => {
       await run(page, "/model");
@@ -85,7 +90,7 @@ test.describe("every terminal command on a real host", () => {
     await check("view", async () => { await run(page, "/view dot.png"); await expect(page.getByRole("dialog", { name: "dot.png" })).toBeVisible(); await page.getByRole("button", { name: "Close image" }).click(); });
     await check("apps", async () => { await run(page, "/apps"); await expect(heading(page, "Apps")).toBeVisible(); await expect(page.getByText("gallery-pin")).toBeVisible(); });
     await check("library", async () => { await run(page, "/library"); await expect(heading(page, "Documents")).toBeVisible(); await expect(page.getByText("decks/classic.deck.json")).toBeVisible(); });
-    await check("studio", async () => { await run(page, "/studio decks/classic.deck.json"); await expect(page.getByRole("img", { name: /^Slide 1/ })).toBeVisible({ timeout: 20_000 }); });
+    await check("studio", async () => { await run(page, "/studio decks/classic.deck.json"); await expect(page.frameLocator('iframe[title^="Studio"]').locator("#canvas")).toContainText("A better story", { timeout: 20_000 }); await page.getByRole("button", { name: "Close studio" }).click(); });
     await check("skills", async () => { await run(page, "/skills"); await expect(heading(page, "Skills")).toBeVisible(); });
     await check("swarm", async () => { await run(page, "/swarm"); await expect(heading(page, "Swarm")).toBeVisible(); await expect(page.getByRole("switch", { name: "Swarm mode" })).toBeVisible(); });
     await check("connectors", async () => {
@@ -100,7 +105,7 @@ test.describe("every terminal command on a real host", () => {
     });
     await check("jobs", async () => { await run(page, "/jobs"); await expect(heading(page, "Jobs")).toBeVisible(); });
     await check("job", async () => { await run(page, "/job new"); await expect(heading(page, "Jobs")).toBeVisible(); });
-    await check("agents", async () => { await run(page, "/agents"); await expect(heading(page, "Fleet")).toBeVisible(); });
+    await check("agents", async () => { await run(page, "/agents"); await expect(heading(page, "Agents")).toBeVisible(); });
     await check("memory", async () => { await run(page, "/memory"); await expect(page.getByRole("tab", { name: "Memory", selected: true })).toBeVisible(); });
     await check("space", async () => { await run(page, "/space"); await expect(heading(page, "default")).toBeVisible(); });
     await check("login", async () => { await run(page, "/login"); await expect(page.getByRole("dialog", { name: "Settings" }).getByText("Provider login")).toBeInViewport(); await page.getByRole("button", { name: "Close settings" }).click(); });
@@ -108,7 +113,7 @@ test.describe("every terminal command on a real host", () => {
     await check("config", async () => { await run(page, "/config"); await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible(); await page.getByRole("button", { name: "Close settings" }).click(); });
     await check("style", async () => { await run(page, "/style plain"); await expect.poll(async () => (await (await live.api("/v1/settings")).json()).reply_style).toBe("plain"); });
     await check("theme", async () => { await run(page, "/theme dark"); await expect(page.locator("html")).toHaveAttribute("data-theme", "dark"); });
-    await check("vim", async () => { await run(page, "/vim off"); await expect.poll(async () => (await state()).keymap).toBe("standard"); await expect(page.getByText("INSERT", { exact: true })).toHaveCount(0); });
+    await check("vim", async () => { await run(page, "/vim off"); await expect.poll(async () => (await state()).keymap).toBe("standard"); await page.getByPlaceholder("Ask Dugix anything…").press("Escape"); await expect(page.getByText("NORMAL", { exact: true })).toHaveCount(0); });
     await check("motion", async () => { await run(page, "/motion off"); await expect(page.locator(".app-shell")).toHaveClass(/no-motion/); await run(page, "/motion on"); await expect(page.locator(".app-shell")).not.toHaveClass(/no-motion/); });
     await check("mode", async () => {
       await run(page, `/mode agent ${live.work}`);

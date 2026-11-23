@@ -74,8 +74,12 @@ export interface TabItem<T extends string> { id: T; label: string; icon?: IconNa
 export function Tabs<T extends string>(props: { label: string; items: TabItem<T>[]; value: T; onChange: (value: T) => void }) {
   let list!: HTMLDivElement;
   const [indicator, setIndicator] = createSignal({ left: 0, width: 0 });
+  // Fade the edge only while some tabs are scrolled out of view.
+  const [overflow, setOverflow] = createSignal(false);
   const measure = () => {
-    const active = list?.querySelector<HTMLElement>(".tab.selected");
+    if (!list) return;
+    setOverflow(list.scrollWidth - list.scrollLeft - list.clientWidth > 2);
+    const active = list.querySelector<HTMLElement>(".tab.selected");
     if (!active) { setIndicator({ left: 0, width: 0 }); return; }
     setIndicator({ left: active.offsetLeft, width: active.offsetWidth });
   };
@@ -100,7 +104,7 @@ export function Tabs<T extends string>(props: { label: string; items: TabItem<T>
     props.onChange(props.items[next].id);
     queueMicrotask(() => list.querySelectorAll<HTMLButtonElement>("[role=tab]")[next]?.focus());
   }
-  return <div class="tabs" role="tablist" aria-label={props.label} ref={list} onKeyDown={onKey}>
+  return <div class="tabs" classList={{ overflowing: overflow() }} role="tablist" aria-label={props.label} ref={list} onKeyDown={onKey} onScroll={measure}>
     <For each={props.items}>{(item) => <button role="tab" aria-selected={props.value === item.id} tabIndex={props.value === item.id ? 0 : -1} classList={{ tab: true, selected: props.value === item.id }} title={item.hint} onClick={() => props.onChange(item.id)}><Show when={item.icon}><Icon name={item.icon!} size={15} /></Show><span>{item.label}</span></button>}</For>
     <span class="tab-indicator" aria-hidden="true" style={{ transform: `translateX(${indicator().left}px)`, width: `${indicator().width}px`, opacity: indicator().width > 0 ? 1 : 0 }} />
   </div>;

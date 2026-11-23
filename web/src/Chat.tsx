@@ -45,42 +45,45 @@ export function ChatScreen(props: {
   }
 
   let messageScroll!: HTMLDivElement;
-  let messageColumn!: HTMLDivElement;
   let pinnedToBottom = true;
   const [scrolledUp, setScrolledUp] = createSignal(false);
-  const keepPinned = () => { if (messageScroll && pinnedToBottom) messageScroll.scrollTop = messageScroll.scrollHeight; };
+  // Instant, not smooth: mid-animation the scroll handler would read "not at the bottom"
+  // and let go of the pin while a reply is still growing.
+  let pinnedTop = 0;
+  const keepPinned = () => { if (messageScroll && pinnedToBottom) { messageScroll.scrollTo({ top: messageScroll.scrollHeight, behavior: "instant" }); pinnedTop = messageScroll.scrollTop; } };
   const scrollToBottom = () => {
     if (!messageScroll) return;
     pinnedToBottom = true;
     setScrolledUp(false);
     messageScroll.scrollTo({ top: messageScroll.scrollHeight, behavior: state.console?.motion === false ? "auto" : "smooth" });
   };
+  // Let go only when the reader moved up. Content growing below after our own jump
+  // also leaves a gap, and must not unpin (scroll events arrive after layout changes).
+  const onScroll = () => {
+    const gap = messageScroll.scrollHeight - messageScroll.scrollTop - messageScroll.clientHeight;
+    if (gap < 80) pinnedToBottom = true;
+    else if (messageScroll.scrollTop < pinnedTop - 4) pinnedToBottom = false;
+    setScrolledUp(!pinnedToBottom && gap > 140 && messageScroll.scrollHeight > messageScroll.clientHeight + 20);
+  };
+  let content!: HTMLDivElement;
+  // Panels and images render after the text arrives and grow the reply; follow them too.
+  // The wrapper is always there, so this also works for a chat that starts empty.
+  onMount(() => { const observer = new ResizeObserver(() => keepPinned()); observer.observe(content); onCleanup(() => observer.disconnect()); });
   createEffect(() => { messages(); draft(); pendingUser(); queueMicrotask(keepPinned); });
   createEffect(() => { state.activeSessionId; pinnedToBottom = true; setScrolledUp(false); queueMicrotask(keepPinned); });
-  let columnObserver: ResizeObserver | undefined;
-  onMount(() => {
-    if (!messageColumn) return;
-    columnObserver = new ResizeObserver(keepPinned);
-    columnObserver.observe(messageColumn);
-  });
-  onCleanup(() => columnObserver?.disconnect());
 
   const empty = createMemo(() => messages().length === 0 && !draft() && !pendingUser());
   return <PanelHost.Provider value={{ review: (text) => props.setComposer(text), motion: () => state.console?.motion ?? true }}><div class="chat-screen" classList={{ empty: empty() }} onPaste={(event) => { const file = Array.from(event.clipboardData?.files ?? []).find((item) => item.type.startsWith("image/")); if (file) { event.preventDefault(); void attachImage(file); } }}>
-    <div class="message-scroll" ref={messageScroll} onScroll={() => {
-      const dist = messageScroll.scrollHeight - messageScroll.scrollTop - messageScroll.clientHeight;
-      pinnedToBottom = dist < 80;
-      setScrolledUp(dist > 140 && messageScroll.scrollHeight > messageScroll.clientHeight + 20);
-    }}>
+    <div class="message-scroll" ref={messageScroll} onScroll={onScroll}><div ref={content}>
       <Show when={state.error}><div class="error-banner" role="alert">{state.error}</div></Show>
       <Show when={!empty()} fallback={<Greeting store={props.store} />}>
-        <div class="message-column" ref={messageColumn}>
+        <div class="message-column">
           <MessageList messages={messages()} lastAssistant={lastAssistant()} running={running()} store={props.store} />
           <Show when={pendingUser()}>{(pending) => <article class="message user pending-message"><div class="message-body"><MarkdownContent content={pending().text} /></div></article>}</Show>
           <Show when={draft()} fallback={<Show when={pendingUser()}><article class="message assistant draft-message" aria-busy="true"><div class="message-body"><div class="stream-status"><span class="shimmer">Thinking</span></div></div></article></Show>}>{(value) => <DraftView draft={value()} showReasoning={props.showReasoning} store={props.store} />}</Show>
         </div>
       </Show>
-    </div>
+    </div></div>
     <Show when={scrolledUp() && !empty()}><button type="button" class="scroll-bottom" aria-label="Scroll to bottom" title="Scroll to bottom" onClick={scrollToBottom}><Icon name="arrowDown" size={16} /></button></Show>
     <Show when={state.console?.approval}>{(approval) => <ApprovalBar approval={approval()} onDecide={(decision) => void props.store.command({ Approve: { decision } })} />}</Show>
     <Show when={state.gate && state.gate.session_id === state.activeSessionId ? state.gate : undefined}>{(gate) => <GateBar gate={gate()} onAnswer={async (answer) => { await props.store.command({ AnswerGate: { text: answer } }); props.setComposer(""); }} />}</Show>

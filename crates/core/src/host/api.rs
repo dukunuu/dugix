@@ -131,6 +131,7 @@ struct HostState {
     connections: Arc<tokio::sync::Semaphore>,
     gateway_base: Option<String>,
     web_dir: Option<std::path::PathBuf>,
+    studio: Arc<super::studio_bridge::StudioSessions>,
 }
 
 impl HostServer {
@@ -176,6 +177,7 @@ impl HostServer {
             connections: Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS)),
             gateway_base: config.gateway_base,
             web_dir: config.web_dir,
+            studio: Arc::default(),
         });
         let actor_events = events;
         let actor_shutdown = shutdown.clone();
@@ -331,10 +333,224 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<HostState>) -> io::
         // the host bearer token never appears in the URL or logs.
         return proxy_app(&mut stream, &request, &path, &query, &state).await;
     }
+    if path.starts_with("/studio/") {
+        // Like an app URL, the session id is the capability; the bearer token stays out of it.
+        return studio_route(&mut stream, &request, &path, &query, &state).await;
+    }
     if !is_v1 && path != "/.well-known/dugix" {
         return serve_web(&mut stream, &request, &path, state.web_dir.as_deref()).await;
     }
     handle_api_route(&mut stream, &request, &path, &state).await
+}
+
+/// Start a browser studio session for a file of the active space (or its library).
+async fn open_studio(
+    stream: &mut TcpStream,
+    request: &Request,
+    state: &HostState,
+) -> io::Result<()> {
+    let where_ = ask_actor(&state.requests, |reply| HostRequest::Surface {
+        route: "/v1/console/studio/session".into(),
+        method: "POST".into(),
+        query: String::new(),
+        body: request.body.clone(),
+        local: false,
+        reply,
+    })
+    .await;
+    let opened = match where_ {
+        Ok(value) => {
+            let files = std::path::PathBuf::from(value["files"].as_str().unwrap_or_default());
+            let path = value["path"].as_str().map(std::path::PathBuf::from);
+            state
+                .studio
+                .open(&files, path.as_deref())
+                .map_err(|error| error.to_string())
+        }
+        Err(error) => Err(error),
+    };
+    match opened {
+        Ok(id) => {
+            respond_json(
+                stream,
+                200,
+                &serde_json::json!({ "id": id, "url": format!("/studio/{id}/") }),
+            )
+            .await
+        }
+        Err(error) => respond_error(stream, 400, &error).await,
+    }
+}
+
+/// `/studio/<session>/…`: the studio's own page and files, its IPC, events, pickers and downloads.
+async fn studio_route(
+    stream: &mut TcpStream,
+    request: &Request,
+    path: &str,
+    query: &str,
+    state: &HostState,
+) -> io::Result<()> {
+    use super::studio_bridge::{BRIDGE_JS, STUDIO_CSP};
+    let rest = path.trim_start_matches("/studio/");
+    let (id, rest) = rest.split_once('/').unwrap_or((rest, ""));
+    let studio = &state.studio;
+    if !studio.exists(id) {
+        return respond_text(
+            stream,
+            if rest == "events" { 410 } else { 404 },
+            "This studio session has ended. Open the file again from Dugix.",
+        )
+        .await;
+    }
+    let headers = format!(
+        "Content-Security-Policy: {STUDIO_CSP}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n"
+    );
+    let method = request.method.as_str();
+    match (method, rest) {
+        ("POST", "ipc") => match studio
+            .command(id, &String::from_utf8_lossy(&request.body))
+            .await
+        {
+            Ok(()) => respond_empty(stream, 202).await,
+            Err(error) => respond_error(stream, 410, &error.to_string()).await,
+        },
+        ("GET", "events") => {
+            let after = query_param(query, "after")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0);
+            match studio
+                .events(id, after, std::time::Duration::from_secs(25))
+                .await
+            {
+                Some((events, next)) => {
+                    respond_json(
+                        stream,
+                        200,
+                        &serde_json::json!({ "events": events, "next": next }),
+                    )
+                    .await
+                }
+                None => respond_text(stream, 410, "studio session ended").await,
+            }
+        }
+        ("POST", "link") => {
+            let Ok(message) = serde_json::from_slice::<serde_json::Value>(&request.body) else {
+                return respond_error(stream, 400, "invalid link message").await;
+            };
+            match studio.link(id, message).await {
+                Ok(()) => respond_empty(stream, 202).await,
+                Err(error) => respond_error(stream, 410, &error.to_string()).await,
+            }
+        }
+        ("POST", "close") => {
+            studio.close(id);
+            respond_empty(stream, 204).await
+        }
+        ("POST", pick) if pick.starts_with("pick/") => {
+            let Ok(number) = pick.trim_start_matches("pick/").parse::<u64>() else {
+                return respond_error(stream, 400, "invalid pick").await;
+            };
+            let name = query_param(query, "name");
+            let upload = match (&name, query_param(query, "cancel")) {
+                (Some(name), None) => Some((name.as_str(), request.body.as_slice())),
+                _ => None,
+            };
+            match studio.picked(id, number, upload).await {
+                Ok(()) => respond_empty(stream, 204).await,
+                Err(error) => respond_error(stream, 400, &error.to_string()).await,
+            }
+        }
+        ("GET" | "HEAD", "bridge.js") => {
+            respond_full(
+                stream,
+                200,
+                "text/javascript; charset=utf-8",
+                &headers,
+                BRIDGE_JS.as_bytes(),
+                method == "HEAD",
+            )
+            .await
+        }
+        ("GET" | "HEAD", download) if download.starts_with("download/") => {
+            let token = download.trim_start_matches("download/");
+            studio_download(stream, studio, id, token, &headers, method == "HEAD").await
+        }
+        ("GET" | "HEAD", file) => {
+            studio_file(stream, studio, id, file, query, &headers, method == "HEAD").await
+        }
+        _ => respond_text(stream, 405, "method not allowed").await,
+    }
+}
+
+/// A file a studio Save dialog wrote, offered once to the browser that asked.
+async fn studio_download(
+    stream: &mut TcpStream,
+    studio: &super::studio_bridge::StudioSessions,
+    id: &str,
+    token: &str,
+    headers: &str,
+    head: bool,
+) -> io::Result<()> {
+    let Some(name) = studio.download_name(id, token) else {
+        return respond_text(stream, 404, "download expired").await;
+    };
+    match studio.asset(id, &format!("__download/{token}"), "").await {
+        Ok(asset) if asset.status == 200 => {
+            let safe = super::studio_bridge::safe_name(&name).replace('"', "");
+            let extra =
+                format!("{headers}Content-Disposition: attachment; filename=\"{safe}\"\r\n");
+            respond_full(
+                stream,
+                200,
+                "application/octet-stream",
+                &extra,
+                &asset.body,
+                head,
+            )
+            .await
+        }
+        _ => respond_text(stream, 404, "download expired").await,
+    }
+}
+
+/// One of the studio's own files; its page gains the browser transport.
+async fn studio_file(
+    stream: &mut TcpStream,
+    studio: &super::studio_bridge::StudioSessions,
+    id: &str,
+    file: &str,
+    query: &str,
+    headers: &str,
+    head: bool,
+) -> io::Result<()> {
+    let index = file.is_empty() || file == "index.html";
+    let target = if index { "index.html" } else { file };
+    match studio.asset(id, target, query).await {
+        Ok(asset) if index && asset.status == 200 => {
+            let page = super::studio_bridge::inject_bridge(&String::from_utf8_lossy(&asset.body));
+            respond_full(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                headers,
+                page.as_bytes(),
+                head,
+            )
+            .await
+        }
+        Ok(asset) => {
+            respond_full(
+                stream,
+                asset.status,
+                &asset.mime,
+                headers,
+                &asset.body,
+                head,
+            )
+            .await
+        }
+        Err(error) => respond_text(stream, 502, &error.to_string()).await,
+    }
 }
 
 async fn serve_web(
@@ -436,6 +652,9 @@ async fn handle_api_route(
     path: &str,
     state: &HostState,
 ) -> io::Result<()> {
+    if path == "/v1/studio/open" && request.method == "POST" {
+        return open_studio(stream, request, state).await;
+    }
     if path == "/v1/media/action" && request.method == "POST" {
         let value = serde_json::from_slice::<serde_json::Value>(&request.body).unwrap_or_default();
         if value["action"] == "run_script" {

@@ -40,16 +40,39 @@ fn each_kind_opens_its_cli_on_the_prompt() {
         Kind::Claude.argv("fix it", None, false),
         ["claude", "fix it"]
     );
-    assert_eq!(
-        Kind::OpenCode.argv("fix it", None, false),
-        ["opencode", "--prompt", "fix it"]
-    );
     assert_eq!(Kind::Pi.argv("", None, false), ["pi"]);
     for (kind, name) in Kind::ALL.into_iter().zip(Kind::NAMES) {
         assert_eq!(kind.name(), *name);
         assert_eq!(Kind::parse(name), Some(kind));
     }
     assert_eq!(Kind::parse("vim"), None);
+    assert_eq!(Kind::parse("opencode"), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn installed_offers_only_executables_found_on_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let make = |dir: &std::path::Path, name: &str, mode: u32| {
+        let file = dir.join(name);
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let root = std::env::temp_dir().join(format!("dugix-fleet-path-{}", uuid::Uuid::new_v4()));
+    let (first, second) = (root.join("a"), root.join("b"));
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    make(&first, "codex", 0o755);
+    make(&second, "agy", 0o755);
+    // Present but not executable, and a directory with a CLI's name: neither counts.
+    make(&first, "claude", 0o644);
+    std::fs::create_dir(second.join("pi")).unwrap();
+    make(&first, "opencode", 0o755);
+    let path = std::env::join_paths([&first, &second]).unwrap();
+    let found = Kind::installed_in(&path);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(found, [Kind::Codex, Kind::Agy]);
+    assert!(Kind::installed_in(std::ffi::OsStr::new("")).is_empty());
 }
 
 #[tokio::test]

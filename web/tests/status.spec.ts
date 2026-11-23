@@ -9,7 +9,8 @@ test("embeddings progress stays quiet while embeddings errors still surface", ()
     "embeddings: local · embeddinggemma-2 · 768d · text only · indexing notes.md (4 files remaining)",
     "embeddings: backend changed, will retry",
   ]) expect(isAmbientStatus(quiet), quiet).toBe(true);
-  for (const loud of ["embeddings: unauthorized", "embeddings: not reachable — is `ollama serve` running?", "Copied conversation.", "research started"]) expect(isAmbientStatus(loud), loud).toBe(false);
+  for (const quiet of ["response complete", "model: local:stub-model", "model: openai:gpt-5 — type a message, /model to change", "new chat — send a message to start it", "loading models…  (/model to pick, /help for commands)"]) expect(isAmbientStatus(quiet), quiet).toBe(true);
+  for (const loud of ["model fetch failed: 401", "response stopped", "embeddings: unauthorized", "embeddings: not reachable — is `ollama serve` running?", "Copied conversation.", "research started"]) expect(isAmbientStatus(loud), loud).toBe(false);
 });
 
 test("host status lines get a tone and tidy text", async () => {

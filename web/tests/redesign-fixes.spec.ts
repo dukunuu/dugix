@@ -229,7 +229,7 @@ test("AgentsPage keeps Changes tab open across background polling", async ({ pag
   await page.getByLabel("Host token").fill("token");
   await page.getByRole("button", { name: "Connect", exact: false }).click();
   await openScreen(page, "Agents", isMobile);
-  await expect(page.getByRole("heading", { name: "Fleet" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Agents", level: 1 })).toBeVisible();
   await page.getByRole("tab", { name: "Changes" }).click();
   await expect(page.getByText("+const ok = true;")).toBeVisible();
   await shot(page, "agents-changes", isMobile);

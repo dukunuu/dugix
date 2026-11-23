@@ -204,7 +204,7 @@ export function libraryController({ command, toast: modeToast }) {
     thumb.append(placeholder);
     if (item.thumb) {
       const image = el('img');
-      image.alt = ''; image.loading = 'lazy'; image.decoding = 'async'; image.draggable = false; image.src = item.thumb;
+      image.alt = ''; image.loading = 'lazy'; image.decoding = 'async'; image.draggable = false; image.src = item.thumb.replace(/^\//, '');
       image.addEventListener('load', () => node.classList.add('loaded'));
       image.addEventListener('error', () => image.remove());
       thumb.append(image);

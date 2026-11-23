@@ -768,7 +768,7 @@ export function mount(shared) {
     for (const p of event.pages) {
       const figure = el('figure', 'preview-page');
       const img = el('img');
-      img.src = p.src;
+      img.src = p.src.replace(/^\//, '');
       img.alt = `Page ${p.n} of ${event.pages.length}`;
       img.style.aspectRatio = `${p.width} / ${p.height}`;
       img.draggable = false;

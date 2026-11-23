@@ -118,7 +118,8 @@ export function Composer(props: {
           <ModelChip store={props.store} />
           <Show when={agent()}><Tip text={`Tools may edit files in ${state.console?.workspace_root ?? "the current folder"}. Click to leave agent mode.`}><button class="chip chip-agent" aria-label="Mode: agent" onClick={() => void props.store.command({ SetWorkMode: { mode: "Chat", root: null } })}><Icon name="terminal" size={13} /><span class="chip-text">Agent</span><Icon name="close" size={11} class="chip-x" /></button></Tip></Show>
           <Show when={choosingRoot()}><FolderPicker store={props.store} initial={state.console?.workspace_root} title="Agent mode works in this folder" onClose={() => setChoosingRoot(false)} onPick={(root) => { setChoosingRoot(false); void props.store.command({ SetWorkMode: { mode: "Agent", root } }); }} /></Show>
-          <Show when={vimOn()}><span class="chip vim-chip" classList={{ normal: vimMode() === "normal" }} title="Vim keys: Esc for normal mode, i to insert">{vimMode() === "normal" ? "NORMAL" : "INSERT"}</span></Show>
+          {/* Typing works as usual in insert mode, so only the mode where keys don't type is flagged. */}
+          <Show when={vimOn() && vimMode() === "normal"}><Tip text="Vim normal mode: keys move and edit. Press i to type."><span class="chip vim-chip normal" role="status">NORMAL</span></Tip></Show>
           <Show when={incognito()}><Tip text="Nothing is saved while incognito. Click to turn it off."><button class="chip chip-warn" aria-label="Incognito on" onClick={() => void props.store.command({ Incognito: { on: false } })}><Icon name="mask" size={13} /><span class="chip-text">Incognito</span></button></Tip></Show>
         </div>
         <div class="composer-right">

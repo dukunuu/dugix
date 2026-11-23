@@ -1,10 +1,14 @@
 /**
- * Background progress the terminal shows in its status line: the embeddings backend
- * coming up and per-file indexing. As toasts they repeat for every file, so the browser
- * drops them; embeddings errors ("unauthorized", "not reachable") still come through.
+ * Lines the terminal shows in its status bar that would only be noise as popups:
+ * the embeddings backend coming up and per-file indexing (one per file), and
+ * confirmations the page already shows. Errors ("unauthorized", "model fetch failed")
+ * still come through.
  */
 export function isAmbientStatus(text: string) {
-  return /^embeddings:/i.test(text) && /probing…|· (images|text only)\b|indexing |will retry/i.test(text);
+  if (/^embeddings:/i.test(text)) return /probing…|· (images|text only)\b|indexing |will retry/i.test(text);
+  // Status-line chatter the browser already shows elsewhere: the model chip, the new
+  // chat's greeting, the finished reply, the model list loading in the picker.
+  return /^(response complete|model: \S|new chat — send a message|loading models…)/i.test(text.trim());
 }
 
 export type StatusTone = "error" | "success" | "progress" | "info";

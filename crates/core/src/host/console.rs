@@ -362,7 +362,11 @@ fn agents(app: &App) -> Value {
                 .ok()
                 .map(|dir| dir.to_string_lossy().into_owned())
         });
-    json!({ "agents": rows, "kinds": ["claude", "codex", "pi", "opencode", "agy"], "default_cwd": root })
+    let kinds: Vec<&str> = crate::fleet::Kind::installed()
+        .into_iter()
+        .map(crate::fleet::Kind::name)
+        .collect();
+    json!({ "agents": rows, "kinds": kinds, "default_cwd": root })
 }
 
 fn named_space(app: &App, payload: &Value) -> Result<crate::db::Space> {

@@ -1441,6 +1441,7 @@ name = "dugix-studio"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "base64",
  "dugix-core",
  "image",
  "objc2",

@@ -6,7 +6,7 @@ import { Modal } from "./kit";
 import type { DugixStore } from "./state";
 import { Badge, Empty, Icon, Tabs } from "./ui";
 
-const kindLabels: Record<string, string> = { claude: "Claude Code", codex: "Codex", pi: "Pi", opencode: "OpenCode", agy: "Antigravity" };
+const kindLabels: Record<string, string> = { claude: "Claude Code", codex: "Codex", pi: "Pi", agy: "Antigravity" };
 type Row = AgentRow & { changes?: string | null; check?: { label: string; running: boolean; passed: boolean; tail: string } | null };
 
 /** The fleet board: agent CLIs and your own shells, each with its live
@@ -47,7 +47,7 @@ export function AgentsPage(props: { store: DugixStore }) {
   const uptime = (secs: number) => secs >= 3600 ? `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m` : secs >= 60 ? `${Math.floor(secs / 60)}m` : `${secs}s`;
   return <section class="agents-screen">
     <aside class="agent-rail" aria-label="Agents">
-      <div class="agent-rail-head"><div><p class="eyebrow">Agents</p><h1>Fleet</h1></div></div>
+      <div class="agent-rail-head"><div><h1>Agents</h1><p class="muted small">Coding agents and shells on the host</p></div></div>
       <div class="agent-rail-actions"><button class="primary" onClick={() => setStarting("agent")}><Icon name="plus" size={14} />Agent</button><button onClick={() => setStarting("shell")} title="Your own shell, on this machine's browser only"><Icon name="terminal" size={14} />Shell</button></div>
       <Show when={error()}><p class="error-banner" role="alert">{error()}</p></Show>
       <div class="agent-list">
@@ -135,7 +135,7 @@ function StartDialog(props: { store: DugixStore; mode: "agent" | "shell" | undef
   }>
     <form id="start-agent-form" class="dialog-body start-body" onSubmit={start}>
       <Show when={mode() === "agent"}>
-        <Show when={props.kinds.length === 0}><p class="error-banner" role="alert">No agent CLI found on the host's PATH (claude, codex, pi, opencode, agy). Install one, or open a shell instead.</p></Show>
+        <Show when={props.kinds.length === 0}><p class="error-banner" role="alert">No agent CLI found on the host's PATH (claude, codex, pi, agy). Install one, or open a shell instead.</p></Show>
         <div class="kind-picker" role="radiogroup" aria-label="Agent"><For each={props.kinds}>{(value) => <button type="button" role="radio" aria-checked={kind() === value} classList={{ selected: kind() === value }} onClick={() => setKind(value)}><Icon name="agents" size={15} />{kindLabels[value] ?? value}</button>}</For></div>
         <label class="field">Task<textarea required rows={4} value={prompt()} onInput={(event) => setPrompt(event.currentTarget.value)} placeholder="What should it do?" ref={(element) => queueMicrotask(() => element.focus())} /></label>
       </Show>

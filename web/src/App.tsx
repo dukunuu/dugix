@@ -20,6 +20,8 @@ import { pinLatestPanel } from "./LivePanel";
 import { loadPins, savePin, type HarpoonPin } from "./harpoon";
 import { isAmbientStatus, type StatusTone } from "./status";
 import { createToaster, ToastViewport } from "./Toaster";
+import { StudioPanel, type StudioRequest } from "./StudioPanel";
+import { activity, commentTurn, focusFrom, focusLine, sameFocus, spacePath, type LinkMessage, type StudioFocus } from "./studio-link";
 
 const configuredUrl = import.meta.env.VITE_DUGIX_URL as string | undefined;
 const configuredToken = import.meta.env.VITE_DUGIX_TOKEN as string | undefined;
@@ -155,6 +157,71 @@ function Shell(props: { store: DugixStore; theme: string; setTheme: (value: stri
   const [help, setHelp] = createSignal(false);
   const [localPins, setLocalPins] = createSignal<(HarpoonPin | null)[]>(loadPins());
   const [viewImage, setViewImage] = createSignal<{ src: string; name: string }>();
+  const [studio, setStudio] = createSignal<StudioRequest>();
+  let studioNonce = 0;
+  // The studio's link, as in the terminal: what you are looking at, told once per change.
+  const [studioFocus, setStudioFocus] = createSignal<StudioFocus | null>(null);
+  let studioTold: StudioFocus | null = null;
+  const slideOrder = new Map<string, string[]>();
+  async function slideNumber(path: string, slide: string) {
+    const relative = spacePath(path);
+    if (!slideOrder.has(relative)) {
+      try { slideOrder.set(relative, (await store.api.request<{ slides?: { id: string }[] }>(`/v1/console/studio?path=${encodeURIComponent(relative)}`)).slides?.map((entry) => entry.id) ?? []); }
+      catch { slideOrder.set(relative, []); }
+    }
+    const index = slideOrder.get(relative)!.indexOf(slide);
+    return index >= 0 ? index + 1 : undefined;
+  }
+  async function withStudioContext(text: string) {
+    const focus = studioFocus();
+    if (!studio() || !focus || sameFocus(focus, studioTold)) return text;
+    const line = focusLine(focus, focus.kind === "deck" ? await slideNumber(focus.path, focus.where) : undefined);
+    studioTold = focus;
+    return line ? `${text}\n\n${line}` : text;
+  }
+  /** A comment asked of Dugix: a chat turn, with "working" then "done" on its thread. */
+  const pendingTurns = new Map<string, { path: string; thread: string; sent: number; reply: (message: LinkMessage) => void }>();
+  let turnTimer: number | undefined;
+  async function onStudioLink(message: LinkMessage, reply: (message: LinkMessage) => void) {
+    const focus = focusFrom(message);
+    if (focus) { slideOrder.clear(); setStudioFocus(focus); return; }
+    const number = message.type === "Comment" && message.slide ? await slideNumber(message.path ?? message.deck_path ?? "", message.slide) : undefined;
+    const turn = commentTurn(message, number);
+    if (!turn) return;
+    reply(activity(turn.path, turn.thread, "working"));
+    if (!await store.command({ Send: { text: turn.text } })) { reply(activity(turn.path, turn.thread, "failed", "Could not send the comment to the conversation")); return; }
+    pendingTurns.set(turn.thread, { path: turn.path, thread: turn.thread, sent: Date.now(), reply });
+    turnTimer ??= window.setInterval(() => void settleStudioTurns(), 1500);
+  }
+  /** A comment's turn is over once the chat holds a reply after it and nothing is running. */
+  async function settleStudioTurns() {
+    const session = state.activeSessionId;
+    if (!session || state.snapshot?.tasks.some((task) => task.session_id === session)) return;
+    let list: { role: string; content: string }[] = [];
+    try { list = await store.api.messages(session); } catch { return; }
+    for (const turn of [...pendingTurns.values()]) {
+      const asked = list.findIndex((entry) => entry.role === "user" && entry.content.includes(`thread ${turn.thread}`));
+      const answered = asked >= 0 && list.slice(asked + 1).some((entry) => entry.role === "assistant");
+      const expired = Date.now() - turn.sent > 10 * 60_000;
+      if (!answered && !expired) continue;
+      turn.reply(activity(turn.path, turn.thread, answered ? "done" : "stopped", answered ? "answered in chat" : "No reply in the conversation"));
+      pendingTurns.delete(turn.thread);
+    }
+    if (!pendingTurns.size && turnTimer !== undefined) { window.clearInterval(turnTimer); turnTimer = undefined; }
+  }
+  onCleanup(() => { if (turnTimer !== undefined) window.clearInterval(turnTimer); });
+  // Like a canvas beside the chat: the studio takes the sidebar's room while it is open.
+  let sidebarBeforeStudio: boolean | undefined;
+  const openStudio = (deck = "") => {
+    if (!studio()) { sidebarBeforeStudio = collapsed(); setCollapsed(true); }
+    setStudio({ deck, nonce: ++studioNonce });
+  };
+  const closeStudio = () => {
+    setStudio(undefined);
+    setStudioFocus(null); studioTold = null;
+    if (sidebarBeforeStudio !== undefined) setCollapsed(sidebarBeforeStudio);
+    sidebarBeforeStudio = undefined;
+  };
   const spaceOf = (sessionId: string) => state.tree.find((space) => space.sessions?.some((session) => session.id === sessionId))?.id ?? state.recent.find((recent) => recent.id === sessionId)?.space_id;
   /** Host pins when the host shares them with the terminal; this browser's otherwise. */
   const pins = createMemo<(HarpoonPin | null)[]>(() => {
@@ -251,7 +318,7 @@ function Shell(props: { store: DugixStore; theme: string; setTheme: (value: stri
       case "OpenFiles": router.go("library", "files"); break;
       case "OpenImage": void showImage(String(field("target") ?? "")); break;
       case "OpenApps": router.go("library", "apps"); break;
-      case "OpenStudio": { const deck = field("deck"); router.go("library", "documents", typeof deck === "string" && deck ? deck : undefined); break; }
+      case "OpenStudio": { const deck = field("deck"); openStudio(typeof deck === "string" ? deck : ""); break; }
       case "OpenLibrary": router.go("library", "documents"); break;
       case "OpenUsage": router.go("usage"); break;
       case "Harness": router.go("usage", "health"); break;
@@ -282,7 +349,8 @@ function Shell(props: { store: DugixStore; theme: string; setTheme: (value: stri
     if (!text) return;
     setComposer("");
     if (text.startsWith("/") && !text.startsWith("//")) { if (!await runSlash(text)) setComposer(text); return; }
-    if (!await store.command({ Send: { text: text.startsWith("//") ? text.slice(1) : text } })) setComposer(text);
+    const outgoing = await withStudioContext(text.startsWith("//") ? text.slice(1) : text);
+    if (!await store.command({ Send: { text: outgoing } })) setComposer(text);
   }
 
   const title = createMemo(() => {
@@ -310,12 +378,13 @@ function Shell(props: { store: DugixStore; theme: string; setTheme: (value: stri
       </header>
       <Show when={view().screen === "chat"}><ChatScreen store={store} composer={composer()} setComposer={setComposer} onSend={() => void send()} showReasoning={state.snapshot?.settings.show_reasoning ?? false} /></Show>
       <Show when={view().screen === "space"}><SpacePage store={store} router={router} spaceId={view().params[0]} tab={view().params[1]} /></Show>
-      <Show when={view().screen === "library"}><LibraryPage store={store} router={router} tab={view().params[0]} item={view().params[1]} onAttach={(markdown) => { if (router.go("chat")) setComposer(`${composer()}${composer() ? "\n" : ""}${markdown}`); }} onDiscuss={(text) => { if (router.go("chat")) setComposer(text); }} /></Show>
+      <Show when={view().screen === "library"}><LibraryPage store={store} router={router} tab={view().params[0]} item={view().params[1]} onAttach={(markdown) => { if (router.go("chat")) setComposer(`${composer()}${composer() ? "\n" : ""}${markdown}`); }} onDiscuss={(text) => { if (router.go("chat")) setComposer(text); }} onStudio={openStudio} /></Show>
       <Show when={view().screen === "usage"}><UsagePage store={store} router={router} section={view().params[0]} /></Show>
       <Show when={view().screen === "automation"}><AutomationPage store={store} router={router} tab={view().params[0]} /></Show>
       <Show when={view().screen === "agents"}><AgentsPage store={store} /></Show>
       <Show when={view().screen === "research"}><ResearchPage store={store} router={router} sessionId={state.activeSessionId} /></Show>
     </main>
+    <StudioPanel store={store} request={studio()} onClose={closeStudio} onLink={(message, reply) => void onStudioLink(message, reply)} onPreview={(deck) => router.go("library", "documents", deck.includes("/") ? deck : `decks/${deck}.deck.json`)} />
     <Modal open={palette()} onClose={() => setPalette(false)} title="Search everything" heading={false} placement="top" class="palette">
       <CommandPalette store={store} router={router} pins={pins()} onJump={(slot) => void jumpPin(slot)} onClose={() => setPalette(false)} onCommand={(name) => { router.go("chat"); setComposer(`/${name} `); }} />
     </Modal>

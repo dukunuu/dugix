@@ -21,7 +21,7 @@ test.describe("live fleet", () => {
     await page.getByLabel("Host token").fill(TOKEN);
     await page.getByRole("button", { name: "Connect", exact: false }).click();
     await openScreen(page, "Agents");
-    await expect(page.getByRole("heading", { name: "Fleet" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Agents", level: 1 })).toBeVisible();
 
     await page.getByRole("button", { name: "Shell" }).click();
     const dialog = page.getByRole("dialog", { name: "Open a shell" });

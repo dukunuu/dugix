@@ -183,11 +183,16 @@ test("interactive panels run in chat, and their send buttons fill the composer f
   await shot(page, "live-panel", isMobile);
 });
 
-test("studio opens decks from the library with slides, export and comments", async ({ page, isMobile }) => {
+test("without the studio app, a library deck opens as a read-only preview with slides, export and comments", async ({ page, isMobile }) => {
   const host = await mockHost(page);
   await openScreen(page, "Library", isMobile);
   await page.getByRole("tab", { name: "Documents" }).click();
   await page.getByRole("button", { name: "Open in studio" }).click();
+  // This mock host has no `dugix-studio` to run, so the panel offers the preview.
+  const panel = page.getByRole("complementary", { name: "Studio" });
+  await expect(panel.getByText("Studio couldn't open")).toBeVisible();
+  await panel.getByRole("button", { name: "Open a read-only preview" }).click();
+  await expect(panel).toHaveCount(0);
   await expect(page.getByRole("img", { name: "Slide 1: Intro" })).toBeVisible();
   await page.getByRole("button", { name: "Next slide" }).click();
   await expect(page.getByRole("img", { name: "Slide 2: Plan" })).toBeVisible();
@@ -206,7 +211,8 @@ test("vim keys and motion follow the shared terminal settings", async ({ page })
   await composer.fill("/vim on");
   await composer.press("Enter");
   await expect.poll(() => host.calls.some((call) => call.path === "/v1/console/pref")).toBe(true);
-  await expect(page.getByText("INSERT", { exact: true })).toBeVisible();
+  // Insert mode types as usual, so only normal mode shows a chip.
+  await expect(page.getByText("NORMAL", { exact: true })).toHaveCount(0);
   await composer.fill("hello world");
   await composer.press("Escape");
   await expect(page.getByText("NORMAL", { exact: true })).toBeVisible();
@@ -219,4 +225,59 @@ test("vim keys and motion follow the shared terminal settings", async ({ page })
   await composer.press("A");
   await composer.type("!");
   await expect(composer).toHaveValue("hello world!");
+});
+
+test("/studio opens the studio beside the chat; it collapses, resizes and closes", async ({ page, isMobile }) => {
+  await mockHost(page);
+  let closed = false;
+  await page.route("**/v1/console/run", (route) => route.fulfill({ json: { command: { OpenStudio: { deck: "decks/launch.deck.json" } }, frontend: true } }));
+  let opened: unknown;
+  await page.route("**/v1/studio/open", (route) => { opened = route.request().postDataJSON(); return route.fulfill({ json: { id: "s1", url: "/studio/s1/" } }); });
+  await page.route("**/studio/s1/**", (route) => {
+    if (route.request().url().endsWith("/close")) { closed = true; return route.fulfill({ status: 204 }); }
+    return route.fulfill({ contentType: "text/html", body: "<!doctype html><title>studio</title><h1>Studio page</h1>" });
+  });
+  const composer = page.getByPlaceholder("Ask Dugix anything…");
+  await composer.fill("/studio decks/launch.deck.json");
+  await composer.press("Escape");
+  await composer.press("Enter");
+  const panel = page.getByRole("complementary", { name: "Studio" });
+  await expect(panel).toBeVisible();
+  await expect(panel.getByText("launch", { exact: true })).toBeVisible();
+  expect(opened).toEqual({ path: "decks/launch.deck.json" });
+  await expect(page.frameLocator('iframe[title="Studio — launch"]').getByRole("heading", { name: "Studio page" })).toBeVisible();
+  await shot(page, "studio-panel", isMobile);
+  if (!isMobile) {
+    const separator = panel.getByRole("separator", { name: "Resize studio" });
+    const before = Number(await separator.getAttribute("aria-valuenow"));
+    await separator.focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(separator).toHaveAttribute("aria-valuenow", String(before + 40));
+    await expect(composer).toBeVisible();
+  }
+  await panel.getByRole("button", { name: "Collapse studio" }).click();
+  await panel.getByRole("button", { name: "Expand studio" }).click();
+  await panel.getByRole("button", { name: "Close studio" }).click();
+  await expect(panel).toHaveCount(0);
+  await expect.poll(() => closed).toBe(true);
+});
+
+test("the conversation follows a growing reply until the reader scrolls up", async ({ page }) => {
+  await mockHost(page);
+  const scroller = page.locator(".message-scroll");
+  const gap = () => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+  // Panels and images grow a reply after its text arrives.
+  const grow = (px: number) => page.locator(".message-column").evaluate((column, height) => { const block = document.createElement("div"); block.style.height = `${height}px`; column.append(block); }, px);
+  await grow(1600);
+  await expect.poll(gap).toBe(0);
+  await grow(800);
+  await expect.poll(gap).toBe(0);
+  const box = (await scroller.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + 120);
+  await page.mouse.wheel(0, -500);
+  await expect.poll(gap).toBeGreaterThan(300);
+  const held = await gap();
+  await grow(400);
+  await page.waitForTimeout(300);
+  expect(await gap()).toBe(held + 400);
 });

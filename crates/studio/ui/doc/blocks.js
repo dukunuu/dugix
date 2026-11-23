@@ -18,7 +18,8 @@ export const TONE_LABELS = TONES;
 
 /** A URL the page may load for an image block's `src`. */
 export function imageUrl(src, assets = {}) {
-  const versioned = (path, hash) => hash ? `${path}?v=${hash}` : path;
+  // Relative, so the page works at dugix://localhost/ and under a browser path.
+  const versioned = (path, hash) => { const url = path.replace(/^\//, ''); return hash ? `${url}?v=${hash}` : url; };
   if (src.startsWith('https://')) {
     const route = assets[src] || 'missing';
     return versioned(`/asset/${route}`, assets[`/asset/${route}`]);

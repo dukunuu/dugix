@@ -160,7 +160,8 @@ const stackFor = (theme, family) => fontStack(theme.fonts?.[family] || family);
 
 /** A style tag that makes the deck's imported font files usable by name. */
 let fontCss = '';
-const versioned = (path, hash) => hash ? `${path}?v=${hash}` : path;
+// Relative, so the page works at dugix://localhost/ and under a browser path like /studio/<id>/.
+const versioned = (path, hash) => { const url = path.replace(/^\//, ''); return hash ? `${url}?v=${hash}` : url; };
 // Image masks, drawn the way core's deck::effects::Mask draws them. Huge radii
 // clamp to the box (CSS scales overlapping radii down), so the pill's ends and
 // the arch's top are round on any box. The blob repeats core's BLOB numbers.

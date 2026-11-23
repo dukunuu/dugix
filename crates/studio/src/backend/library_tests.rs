@@ -817,7 +817,7 @@ fn the_library_page_is_embedded_and_builds_only_text_nodes() {
     // The mount point must stay out of the presentation markup the HTML export
     // embeds.
     let (_, index) = embedded("/index.html").unwrap();
-    assert!(index.contains("href=\"/library.css\""));
+    assert!(index.contains("href=\"library.css\""));
     assert!(
         index.find("id=\"library\"").unwrap() < index.find("id=\"presentation\"").unwrap(),
         "the library mount stays out of the exported presentation"

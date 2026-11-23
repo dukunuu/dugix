@@ -259,9 +259,9 @@ mod tests {
             })
         );
         assert_eq!(
-            parse("opencode"),
+            parse("agy"),
             Ok(FleetAction::Start {
-                kind: Kind::OpenCode,
+                kind: Kind::Agy,
                 prompt: String::new(),
                 model: None,
                 isolate: true,
@@ -270,6 +270,7 @@ mod tests {
                 cwd: None,
             })
         );
+        assert!(parse("opencode").is_err(), "opencode is not a fleet CLI");
         assert_eq!(
             parse("send 2 also run the tests"),
             Ok(FleetAction::Send {

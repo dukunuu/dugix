@@ -44,7 +44,13 @@ export function Sidebar(props: { store: DugixStore; router: Router; open: boolea
     const name = newName().trim();
     if (!name) { setCreating(false); return; }
     setCreateError("");
-    try { await props.store.createSpace(name); setNewName(""); setCreating(false); const created = state.tree.find((space) => space.name === name); if (created) { toggle(created.id, true); props.router.go("space", created.id); props.onClose(); } }
+    try {
+      await props.store.createSpace(name);
+      setNewName(""); setCreating(false);
+      // Creating switches to the space, and the snapshot knows that before the tree reloads.
+      const id = state.snapshot?.active_space_name === name ? state.snapshot.active_space_id : state.tree.find((space) => space.name === name)?.id;
+      if (id) { toggle(id, true); props.router.go("space", id); props.onClose(); }
+    }
     catch (error) { setCreateError(error instanceof Error ? error.message : String(error)); }
   }
   function openSpace(space: TreeSpace) {
